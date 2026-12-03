@@ -12,7 +12,7 @@ RUN pnpm run build
 RUN pnpm prune --prod
 
 # ─── Stage 2: Distroless Minimal Non-Root Runtime ──────────────────────
-FROM gcr.io/distroless/nodejs20-debian12:nonroot@sha256:2cd820156cf039c8b54ae2d2a97e424b6729070714de8707a6b79f20d56f6a9a AS runtime
+FROM gcr.io/distroless/nodejs22-debian12:nonroot AS runtime
 
 LABEL maintainer="RitualDev Lab <team@ritualdev.com>"
 LABEL org.opencontainers.image.title="DBShield"

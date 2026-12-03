@@ -13,7 +13,9 @@
 import crypto from "node:crypto";
 import type { ChatOpsNotifier } from "../approval/chatops.js";
 import type { ApprovalQueue } from "../approval/queue.js";
+import { resolveCryptoSecret } from "../config/secrets.js";
 import { parseSql } from "../guard/ast.js";
+import { type SharedStateStore, createConfiguredStateStore } from "../state/store.js";
 import type {
   ApprovalRequest,
   DatabaseAdapter,
@@ -79,19 +81,25 @@ export class PreImageChecksumCoordinator {
   private readonly dryRunEngine: DetachedDryRunEngine;
   private readonly pendingRecords = new Map<string, PendingPreImageRecord>();
   private readonly signingSecret: string;
+  private readonly store: SharedStateStore;
 
   constructor(options: {
     adapter: DatabaseAdapter;
     queue: ApprovalQueue;
     notifier: ChatOpsNotifier;
     signingSecret?: string;
+    store?: SharedStateStore;
   }) {
     this.adapter = options.adapter;
     this.queue = options.queue;
     this.notifier = options.notifier;
     this.dryRunEngine = new DetachedDryRunEngine(options.adapter);
-    this.signingSecret =
-      options.signingSecret || process.env.DBSHIELD_CHATOPS_SECRET || "dbshield-chatops-secret";
+    this.store = options.store ?? createConfiguredStateStore();
+    this.signingSecret = resolveCryptoSecret({
+      explicit: options.signingSecret,
+      envVar: "DBSHIELD_CHATOPS_SECRET",
+      label: "preimage coordinator signing secret",
+    });
   }
 
   /**
@@ -220,14 +228,16 @@ export class PreImageChecksumCoordinator {
       clientIp: options.clientIp,
     });
 
-    this.pendingRecords.set(approvalRequest.id, {
+    const record: PendingPreImageRecord = {
       requestId: approvalRequest.id,
       sql: options.sql,
       params,
       targetTables,
       preImage,
       status: "PENDING",
-    });
+    };
+    this.pendingRecords.set(approvalRequest.id, record);
+    await this.store.set(`preimage:${approvalRequest.id}`, JSON.stringify(record), 3600);
 
     const signedApproveUrl = this.notifier.generateSignedActionUrl(approvalRequest.id, "approve");
     const signedRejectUrl = this.notifier.generateSignedActionUrl(approvalRequest.id, "reject");
@@ -275,7 +285,14 @@ export class PreImageChecksumCoordinator {
     requestId: string,
     freshAdapter?: DatabaseAdapter,
   ): Promise<Phase2CommitResult> {
-    const record = this.pendingRecords.get(requestId);
+    let record = this.pendingRecords.get(requestId);
+    if (!record) {
+      const stored = await this.store.get(`preimage:${requestId}`);
+      if (stored) {
+        record = JSON.parse(stored) as PendingPreImageRecord;
+        this.pendingRecords.set(requestId, record);
+      }
+    }
     if (!record) {
       return {
         committed: false,
@@ -285,7 +302,7 @@ export class PreImageChecksumCoordinator {
       };
     }
 
-    const queueEntry = this.queue.get(requestId);
+    const queueEntry = await this.queue.getAsync(requestId);
     if (!queueEntry || queueEntry.status !== "APPROVED") {
       return {
         committed: false,

@@ -275,14 +275,33 @@ export class VirtualSchemaManager {
     }
 
     // 2. Check column-level access across visible tables
+    const escapeRx = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     for (const tbl of targetTables) {
       if (this.isTableHidden(tbl, activeRole)) continue;
 
       // Extract referenced columns for this table from SQL
       const hiddenCols = this.getHiddenColumnsForTable(tbl, activeRole);
+      if (hiddenCols.length === 0) continue;
+
+      const safeTbl = escapeRx(tbl);
+      const wildcardExposure =
+        new RegExp(`\\bSELECT\\s+(?:\\*|${safeTbl}\\.\\*)`, "i").test(sql) ||
+        new RegExp(`\\b(?:row_to_json|to_json|to_jsonb)\\s*\\(\\s*${safeTbl}\\s*\\)`, "i").test(
+          sql,
+        );
+      if (wildcardExposure) {
+        violations.push({
+          code: "RBAC_COLUMN_ACCESS_DENIED",
+          message: `Wildcard or full-row projection on '${tbl}' is denied because it exposes restricted columns under role '${activeRole}'.`,
+          severity: "CRITICAL",
+          suggestion: `Explicitly select only non-restricted columns on '${tbl}' instead of '*'.`,
+        });
+        continue;
+      }
+
       for (const col of hiddenCols) {
-        // Regex word boundary check for column presence in SQL
-        const colRegex = new RegExp(`(?:\\b${tbl}\\b\\.)?\\b${col}\\b`, "i");
+        const safeCol = escapeRx(col);
+        const colRegex = new RegExp(`(?:\\b${safeTbl}\\b\\.)?\\b${safeCol}\\b`, "i");
         if (colRegex.test(sql)) {
           violations.push({
             code: "RBAC_COLUMN_ACCESS_DENIED",

@@ -51,6 +51,8 @@ export class AuditLogger {
   private siemStreamer?: SiemTelemetryStreamer;
   private hmacLedger?: HmacAuditLedger;
   private lastHash = "0000000000000000000000000000000000000000000000000000000000000000";
+  private checkpointHash = "0000000000000000000000000000000000000000000000000000000000000000";
+  private evictedCount = 0;
 
   constructor(
     logFilePath?: string,
@@ -111,7 +113,27 @@ export class AuditLogger {
 
     this.buffer.unshift(sanitizedEntry);
     if (this.buffer.length > this.maxBufferSize) {
-      this.buffer.pop();
+      const evicted = this.buffer.pop();
+      if (evicted?.entryHash) {
+        this.checkpointHash = evicted.entryHash;
+        this.evictedCount++;
+        if (this.logFilePath) {
+          try {
+            await fs.mkdir(path.dirname(this.logFilePath), { recursive: true });
+            await fs.writeFile(
+              `${this.logFilePath}.checkpoint.json`,
+              JSON.stringify({
+                evictedCount: this.evictedCount,
+                checkpointHash: this.checkpointHash,
+                updatedAt: new Date().toISOString(),
+              }),
+              "utf8",
+            );
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
     }
 
     if (this.logFilePath) {
@@ -174,7 +196,10 @@ export class AuditLogger {
 
     // Buffer is stored in reverse chronological order (newest first)
     const chronological = [...this.buffer].reverse();
-    let currentExpectedPrev = "0000000000000000000000000000000000000000000000000000000000000000";
+    let currentExpectedPrev =
+      this.evictedCount > 0
+        ? this.checkpointHash
+        : "0000000000000000000000000000000000000000000000000000000000000000";
 
     for (let i = 0; i < chronological.length; i++) {
       const entry = chronological[i];
@@ -240,5 +265,8 @@ export class AuditLogger {
 
   public clear(): void {
     this.buffer.length = 0;
+    this.lastHash = "0000000000000000000000000000000000000000000000000000000000000000";
+    this.checkpointHash = "0000000000000000000000000000000000000000000000000000000000000000";
+    this.evictedCount = 0;
   }
 }

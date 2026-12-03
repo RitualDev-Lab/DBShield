@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveCryptoSecret } from "../config/secrets.js";
 import type { CustomPiiRule } from "../types/index.js";
 import { PII_RULES, type PiiCategoryRule } from "./patterns.js";
 
@@ -20,12 +21,13 @@ export interface PiiRedactorOptions {
  * Deterministic, keyed format-preserving pseudonymization.
  * Preserves referential integrity across relational tables during AI agent test runs.
  */
-export function formatPreservingPseudonym(
-  value: string,
-  category: string,
-  salt = "dbshield-default-salt",
-): string {
-  const hash = crypto.createHmac("sha256", salt).update(value).digest("hex");
+export function formatPreservingPseudonym(value: string, category: string, salt?: string): string {
+  const resolvedSalt = resolveCryptoSecret({
+    explicit: salt,
+    envVar: "DBSHIELD_PII_SALT",
+    label: "PII pseudonymization salt",
+  });
+  const hash = crypto.createHmac("sha256", resolvedSalt).update(value).digest("hex");
   const shortHash = hash.slice(0, 8);
 
   switch (category.toUpperCase()) {
@@ -74,20 +76,28 @@ export class PiiRedactor {
     customColumnsOrOptions: string[] | PiiRedactorOptions = [],
     customRules: CustomPiiRule[] = [],
     enableFormatPreserving = false,
-    salt = "dbshield-default-salt",
+    salt?: string,
   ) {
     if (Array.isArray(customColumnsOrOptions)) {
       this.customColumns = new Set(customColumnsOrOptions.map((c) => c.toLowerCase().trim()));
       this.customRules = customRules;
       this.enableFormatPreserving = enableFormatPreserving;
-      this.salt = salt;
+      this.salt = resolveCryptoSecret({
+        explicit: salt,
+        envVar: "DBSHIELD_PII_SALT",
+        label: "PII redactor salt",
+      });
     } else {
       this.customColumns = new Set(
         (customColumnsOrOptions.customColumns || []).map((c) => c.toLowerCase().trim()),
       );
       this.customRules = customColumnsOrOptions.customRules || [];
       this.enableFormatPreserving = customColumnsOrOptions.enableFormatPreserving ?? false;
-      this.salt = customColumnsOrOptions.salt || "dbshield-default-salt";
+      this.salt = resolveCryptoSecret({
+        explicit: customColumnsOrOptions.salt,
+        envVar: "DBSHIELD_PII_SALT",
+        label: "PII redactor salt",
+      });
     }
   }
 

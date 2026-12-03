@@ -8,6 +8,7 @@
  */
 
 import crypto from "node:crypto";
+import { resolveCryptoSecret } from "../config/secrets.js";
 
 export interface IssuedApprovalToken {
   requestId: string;
@@ -96,10 +97,14 @@ export class ReplayProofApprovalTokenManager {
   private readonly consumedNonces = new Set<string>();
 
   constructor(
-    secret: string = process.env.DBSHIELD_CHATOPS_SECRET || "dbshield-chatops-replay-secret",
+    secret?: string,
     defaultTtlSeconds = 600, // 10 minutes
   ) {
-    this.secret = secret;
+    this.secret = resolveCryptoSecret({
+      explicit: secret,
+      envVar: "DBSHIELD_CHATOPS_SECRET",
+      label: "ChatOps replay-guard secret",
+    });
     this.defaultTtlSeconds = defaultTtlSeconds;
   }
 

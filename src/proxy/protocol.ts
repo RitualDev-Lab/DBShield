@@ -113,8 +113,7 @@ export function parseFrontendFrame(
 
     const length = buffer.readInt32BE(0);
     if (length < 8 || length > 10000) {
-      // Invalid startup packet
-      return null;
+      throw new Error(`Malformed PostgreSQL startup frame length: ${length}`);
     }
     if (buffer.length < length) {
       return null; // Need more data
@@ -142,6 +141,9 @@ export function parseFrontendFrame(
 
   const typeChar = String.fromCharCode(buffer[0]);
   const length = buffer.readInt32BE(1);
+  if (length < 4 || length > 64 * 1024 * 1024) {
+    throw new Error(`Malformed PostgreSQL wire frame length: ${length}`);
+  }
   const totalFrameSize = 1 + length;
 
   if (buffer.length < totalFrameSize) {
@@ -389,4 +391,35 @@ export function encodeNoticeResponse(message: string, detail?: string): Buffer {
  */
 export function encodeSslDenial(): Buffer {
   return Buffer.from([0x4e]); // 'N'
+}
+
+/**
+ * Encode a PostgreSQL Simple Query ('Q') packet for modified/RLS-rewritten SQL.
+ */
+export function encodePostgresQueryPacket(sql: string): Buffer {
+  const sqlBuf = Buffer.from(sql, "utf8");
+  const totalLen = 4 + sqlBuf.length + 1;
+  const pkt = Buffer.alloc(1 + totalLen);
+  pkt.writeUInt8(0x51, 0); // 'Q'
+  pkt.writeInt32BE(totalLen, 1);
+  sqlBuf.copy(pkt, 5);
+  pkt.writeUInt8(0, 5 + sqlBuf.length);
+  return pkt;
+}
+
+/**
+ * Extract column names from a PostgreSQL Backend RowDescription ('T') packet.
+ */
+export function parsePostgresRowDescription(frame: Buffer): string[] {
+  if (frame.length < 7 || frame[0] !== 0x54) return [];
+  const fieldCount = frame.readInt16BE(5);
+  const cols: string[] = [];
+  let offset = 7;
+  for (let i = 0; i < fieldCount && offset < frame.length; i++) {
+    const nullIdx = frame.indexOf(0, offset);
+    if (nullIdx === -1) break;
+    cols.push(frame.toString("utf8", offset, nullIdx));
+    offset = nullIdx + 1 + 18; // skip fixed 18-byte field metadata
+  }
+  return cols;
 }

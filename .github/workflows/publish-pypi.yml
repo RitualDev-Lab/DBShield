@@ -19,6 +19,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      attestations: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,16 +29,38 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install build tools
+      - name: Install build & test dependencies
         run: |
           python -m pip install --require-hashes -r sdks/python/requirements-build.txt
+          python -m pip install --require-hashes -r sdks/python/requirements-test.txt
+          python -m pip install --no-deps -e sdks/python
+
+      - name: Run Python SDK Tests
+        run: python -m pytest sdks/python/tests -q
 
       - name: Build sdist and wheel
         run: |
           cd sdks/python
           python -m build
 
-      - name: Publish to PyPI
+      - name: Attest Python Distribution Provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'sdks/python/dist/*'
+
+      - name: Publish to PyPI (OIDC Trusted Publishing)
+        if: env.HAS_PYPI_TOKEN != 'true'
+        env:
+          HAS_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN != '' }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: sdks/python/dist/
+          skip-existing: true
+
+      - name: Publish to PyPI (API Token fallback)
+        if: env.HAS_PYPI_TOKEN == 'true'
+        env:
+          HAS_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN != '' }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: sdks/python/dist/

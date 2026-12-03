@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveCryptoSecret } from "../config/secrets.js";
 import { formatPreservingPseudonym } from "../pii/redactor.js";
 
 /**
@@ -18,7 +19,11 @@ export class ProtocolWireMasker {
   private readonly enableFormatPreserving: boolean;
 
   constructor(config: WireMaskerConfig = {}) {
-    this.salt = config.salt ?? "dbshield-wire-salt";
+    this.salt = resolveCryptoSecret({
+      explicit: config.salt,
+      envVar: "DBSHIELD_WIRE_SALT",
+      label: "wire masker salt",
+    });
     this.enableFormatPreserving = config.enableFormatPreserving ?? true;
     this.maskedColumns = new Set(
       (

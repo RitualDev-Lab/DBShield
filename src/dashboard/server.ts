@@ -404,7 +404,7 @@ export class DashboardServer {
       return;
     }
 
-    // Teams Interactive Webhook Callback
+    // Teams Interactive Webhook Callback (HMAC/Bearer verified, fail-closed)
     if (
       (pathname === "/api/webhooks/teams/actions" || pathname === "/teams/actions") &&
       method === "POST"
@@ -412,6 +412,41 @@ export class DashboardServer {
       let body = "";
       req.on("data", (chunk) => (body += chunk));
       req.on("end", () => {
+        const expectedSecret =
+          process.env.DBSHIELD_TEAMS_SECRET || this.config.chatOps?.slackSigningSecret;
+        if (!expectedSecret) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Teams webhook verification secret is not configured" }));
+          return;
+        }
+        const sigHeader = req.headers["x-dbshield-signature"];
+        const authHeader = req.headers.authorization;
+        let authorized = false;
+        if (typeof sigHeader === "string" && sigHeader.trim()) {
+          const expectedHmac = crypto
+            .createHmac("sha256", expectedSecret)
+            .update(body)
+            .digest("hex");
+          const actual = sigHeader.trim().replace(/^sha256=/i, "");
+          const bufA = Buffer.from(actual, "utf8");
+          const bufB = Buffer.from(expectedHmac, "utf8");
+          authorized = bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+        } else if (
+          typeof authHeader === "string" &&
+          authHeader.toLowerCase().startsWith("bearer ")
+        ) {
+          const token = authHeader.slice(7).trim();
+          const bufA = Buffer.from(token, "utf8");
+          const bufB = Buffer.from(expectedSecret, "utf8");
+          authorized = bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+        }
+
+        if (!authorized) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid Teams webhook signature" }));
+          return;
+        }
+
         try {
           const parsed = JSON.parse(body);
           const actionId = parsed.action || parsed.verb;
@@ -672,7 +707,7 @@ export class DashboardServer {
     const tier = this.config.safetyTier || "BALANCED";
     const dialect = this.config.dialect || "sqlite";
     const userBadge = user?.email
-      ? `<span style="font-size: 13px; color: var(--text-muted); background: var(--card-border); padding: 4px 10px; border-radius: 6px;">👤 ${user.email} (${user.roles.join(", ")}) &middot; <a href="/auth/logout" style="color: var(--accent); text-decoration: none;">Sign Out</a></span>`
+      ? `<span style="font-size: 13px; color: var(--text-muted); background: var(--card-border); padding: 4px 10px; border-radius: 6px;">👤 ${escapeServerHtml(user.email)} (${escapeServerHtml(user.roles.join(", "))}) &middot; <a href="/auth/logout" style="color: var(--accent); text-decoration: none;">Sign Out</a></span>`
       : "";
 
     return `<!DOCTYPE html>
@@ -973,29 +1008,36 @@ export class DashboardServer {
 
       container.innerHTML = approvals.map(appr => {
         const isPending = appr.status === 'PENDING';
+        const safeId = escapeHtml(appr.id);
+        const safeOp = escapeHtml(appr.operation);
+        const safeStatus = escapeHtml(appr.status);
+        const safeAgent = escapeHtml(appr.agentId);
+        const safeIp = escapeHtml(appr.clientIp);
+        const safeTables = escapeHtml((appr.targetTables || []).join(', ') || 'N/A');
+        const safeDecider = escapeHtml(appr.decidedBy || 'Admin');
         return \`
-          <div class="query-card \${isPending ? 'pending' : ''}" id="card-\${appr.id}">
+          <div class="query-card \${isPending ? 'pending' : ''}" id="card-\${safeId}">
             <div class="query-card-header">
               <div style="display: flex; align-items: center; gap: 10px;">
-                <span class="op-tag op-\${appr.operation}">\${appr.operation}</span>
-                <span style="font-size: 13px; font-weight: 600;">\${appr.id}</span>
-                <span style="font-size: 12px; color: var(--text-muted);">\${appr.agentId} (\${appr.clientIp})</span>
+                <span class="op-tag op-\${safeOp}">\${safeOp}</span>
+                <span style="font-size: 13px; font-weight: 600;">\${safeId}</span>
+                <span style="font-size: 12px; color: var(--text-muted);">\${safeAgent} (\${safeIp})</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-size: 12px; font-weight: 700; color: \${appr.riskScore >= 70 ? 'var(--critical)' : 'var(--warning)'}">Risk: \${appr.riskScore}/100</span>
-                <span class="status-badge status-\${appr.status}">\${appr.status}</span>
+                <span style="font-size: 12px; font-weight: 700; color: \${appr.riskScore >= 70 ? 'var(--critical)' : 'var(--warning)'}">Risk: \${Number(appr.riskScore) || 0}/100</span>
+                <span class="status-badge status-\${safeStatus}">\${safeStatus}</span>
               </div>
             </div>
             <div class="sql-box">\${escapeHtml(appr.sql)}</div>
             <div class="card-footer">
-              <div>Target Tables: <strong>\${(appr.targetTables || []).join(', ') || 'N/A'}</strong> | PII Protected: <strong>\${appr.piiRedacted ? 'YES' : 'NO'}</strong> | Timestamp: \${new Date(appr.timestamp).toLocaleTimeString()}</div>
+              <div>Target Tables: <strong>\${safeTables}</strong> | PII Protected: <strong>\${appr.piiRedacted ? 'YES' : 'NO'}</strong> | Timestamp: \${new Date(appr.timestamp).toLocaleTimeString()}</div>
               \${isPending ? \`
                 <div class="action-buttons">
-                  <button id="btn-appr-\${appr.id}" class="btn btn-approve" onclick="approve('\${appr.id}')">✓ 1-Click Approve</button>
-                  <button id="btn-rej-\${appr.id}" class="btn btn-reject" onclick="reject('\${appr.id}')">✕ Reject</button>
+                  <button id="btn-appr-\${safeId}" class="btn btn-approve" onclick="approve('\${safeId}')">✓ 1-Click Approve</button>
+                  <button id="btn-rej-\${safeId}" class="btn btn-reject" onclick="reject('\${safeId}')">✕ Reject</button>
                 </div>
               \` : \`
-                <div style="font-size: 12px; color: var(--text-muted)">Decided by: \${appr.decidedBy || 'Admin'} at \${new Date(appr.decidedAt).toLocaleTimeString()}</div>
+                <div style="font-size: 12px; color: var(--text-muted)">Decided by: \${safeDecider} at \${new Date(appr.decidedAt).toLocaleTimeString()}</div>
               \`}
             </div>
           </div>
@@ -1004,7 +1046,12 @@ export class DashboardServer {
     }
 
     function escapeHtml(str) {
-      return (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
     }
 
     // Connect SSE stream

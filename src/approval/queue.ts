@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { type SharedStateStore, createConfiguredStateStore } from "../state/store.js";
 import type { ApprovalRequest, RiskLevel, SqlOperationType } from "../types/index.js";
 
 type ApprovalListener = (request: ApprovalRequest) => void;
@@ -7,6 +8,19 @@ export class ApprovalQueue {
   private requests: Map<string, ApprovalRequest> = new Map();
   private listeners: Set<ApprovalListener> = new Set();
   private resolvers: Map<string, (decision: "APPROVED" | "REJECTED") => void> = new Map();
+  private readonly store: SharedStateStore;
+  private readonly retentionSeconds: number;
+
+  constructor(store?: SharedStateStore, retentionSeconds = 86400) {
+    this.store = store ?? createConfiguredStateStore();
+    this.retentionSeconds = retentionSeconds;
+  }
+
+  private persist(req: ApprovalRequest): void {
+    void this.store
+      .set(`approval:${req.id}`, JSON.stringify(req), this.retentionSeconds)
+      .catch(() => {});
+  }
 
   /**
    * Enqueue a new mutation query for live human review and approval.
@@ -37,6 +51,7 @@ export class ApprovalQueue {
     };
 
     this.requests.set(id, request);
+    this.persist(request);
     this.notifyListeners(request);
     return request;
   }
@@ -68,6 +83,7 @@ export class ApprovalQueue {
     }
 
     this.notifyListeners(req);
+    this.persist(req);
     return true;
   }
 
@@ -99,6 +115,7 @@ export class ApprovalQueue {
     }
 
     this.notifyListeners(req);
+    this.persist(req);
     return true;
   }
 
@@ -161,6 +178,55 @@ export class ApprovalQueue {
         // Safe dispatch
       }
     }
+  }
+
+  public async getAsync(id: string): Promise<ApprovalRequest | undefined> {
+    const local = this.requests.get(id);
+    if (local) return local;
+    const raw = await this.store.get(`approval:${id}`);
+    if (!raw) return undefined;
+    const req = JSON.parse(raw) as ApprovalRequest;
+    this.requests.set(id, req);
+    return req;
+  }
+
+  public async getPendingAsync(): Promise<ApprovalRequest[]> {
+    const stored = await this.store.listByPrefix("approval:");
+    for (const item of stored) {
+      const parsed = JSON.parse(item.value) as ApprovalRequest;
+      if (!this.requests.has(parsed.id)) {
+        this.requests.set(parsed.id, parsed);
+      }
+    }
+    return this.getPending();
+  }
+
+  public async approveAsync(id: string, reviewer = "Developer (Dashboard)"): Promise<boolean> {
+    if (!this.requests.has(id)) {
+      await this.getAsync(id);
+    }
+    const ok = this.approve(id, reviewer);
+    const updated = this.requests.get(id);
+    if (ok && updated) {
+      await this.store.set(`approval:${id}`, JSON.stringify(updated), this.retentionSeconds);
+    }
+    return ok;
+  }
+
+  public async rejectAsync(
+    id: string,
+    reviewer = "Developer (Dashboard)",
+    reason?: string,
+  ): Promise<boolean> {
+    if (!this.requests.has(id)) {
+      await this.getAsync(id);
+    }
+    const ok = this.reject(id, reviewer, reason);
+    const updated = this.requests.get(id);
+    if (ok && updated) {
+      await this.store.set(`approval:${id}`, JSON.stringify(updated), this.retentionSeconds);
+    }
+    return ok;
   }
 
   public clear(): void {

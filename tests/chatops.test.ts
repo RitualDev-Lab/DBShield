@@ -143,8 +143,18 @@ test("ChatOpsNotifier - Handles Slack [Approve] & [Reject] Actions and Resolves 
 });
 
 test("DashboardServer - Slack Action Webhook Endpoint Integration", async () => {
+  const signingSecret = "test-slack-webhook-signing-secret";
   const queue = new ApprovalQueue();
-  const dashboard = new DashboardServer({ ...mockConfig }, queue);
+  const dashboard = new DashboardServer(
+    {
+      ...mockConfig,
+      chatOps: {
+        ...mockConfig.chatOps,
+        slackSigningSecret: signingSecret,
+      },
+    },
+    queue,
+  );
   await dashboard.start(0);
   const port = dashboard.getPort();
 
@@ -167,12 +177,32 @@ test("DashboardServer - Slack Action Webhook Endpoint Integration", async () => 
       ],
     };
 
-    const res = await fetch(`http://127.0.0.1:${port}/api/webhooks/slack/actions`, {
+    const rawBody = `payload=${encodeURIComponent(JSON.stringify(slackPayload))}`;
+
+    // Unsigned request must be rejected (fail-closed)
+    const unsignedRes = await fetch(`http://127.0.0.1:${port}/api/webhooks/slack/actions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: `payload=${encodeURIComponent(JSON.stringify(slackPayload))}`,
+      body: rawBody,
+    });
+    assert.strictEqual(unsignedRes.status, 401);
+
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const sig = `v0=${crypto
+      .createHmac("sha256", signingSecret)
+      .update(`v0:${timestamp}:${rawBody}`)
+      .digest("hex")}`;
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/webhooks/slack/actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "x-slack-signature": sig,
+        "x-slack-request-timestamp": timestamp,
+      },
+      body: rawBody,
     });
 
     assert.strictEqual(res.status, 200);

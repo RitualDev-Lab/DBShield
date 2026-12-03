@@ -1,0 +1,4 @@
+# Intentional historical test fixtures and example session ID in src/top-monitor.ts / tests/pii.test.ts
+3e2a8eeb1400d6eeea13b2047a2b4bf594d5485a:src/top-monitor.ts:generic-api-key:93
+477b6b350593764bea034bb3f42d2d142c4b2234:tests/pii.test.ts:stripe-access-token:13
+477b6b350593764bea034bb3f42d2d142c4b2234:tests/pii.test.ts:stripe-access-token:34
