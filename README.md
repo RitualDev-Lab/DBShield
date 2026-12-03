@@ -12,6 +12,9 @@ Local wire-protocol SQL firewall, dry-run blast-radius sandbox, and non-blocking
 ### Try it in 10 seconds
 
 ```bash
+# Run the 45-second disaster prevented demo (blocks DROP TABLE, full scan + PII, emits Slack Approve/Reject card)
+npx @ritualdev-lab/dbshield demo
+
 # Start the local wire-protocol firewall proxy (points at your local Postgres on :5432)
 npx @ritualdev-lab/dbshield proxy --port 5433 --tier STRICT
 
@@ -21,16 +24,23 @@ npx @ritualdev-lab/dbshield mcp
 
 ```text
 [DBShield :5433] Intercepted Extended Query (Parse/Bind/Execute):
-  SQL:    DELETE FROM accounts WHERE created_at < '2026-01-01';
+  SQL:    DELETE FROM customers WHERE plan = 'trial';
   DryRun: 14,820 rows affected (ROLLBACK executed in 3.1ms — 0 DB locks held)
   Action: BLOCKED -> Sent replay-proof HMAC approval card to Slack (#db-approvals)
 ```
 
 <p align="center">
-  <img src="assets/demo.gif" alt="DBShield Live Terminal Demo" width="820" />
+  <img src="assets/demo.gif" alt="DBShield Live Terminal & Cursor Demo" width="820" />
 </p>
 
-> Recorded with [Charm VHS](https://github.com/charmbracelet/vhs) from [`assets/demo.tape`](assets/demo.tape).
+> Recorded directly from `npx @ritualdev-lab/dbshield demo` (see [`assets/demo.tape`](assets/demo.tape)): `DROP TABLE` blocked, unindexed full scan blocked, PII email redacted, and Slack `[Approve Mutation]` / `[Reject Mutation]` buttons dispatched.
+
+### 🏢 Team Rollout / AI Agent Security & SOC 2 Audit Setup ($299–$999/team)
+
+Companies using Cursor, Claude Code, and production MCP servers deploy DBShield to pass **SOC 2, HIPAA, PCI-DSS v4.0, GDPR, and EU AI Act** database change-control reviews without slowing engineers down:
+
+- **Turnkey Team Setup ($299–$999/team):** Production Postgres/MySQL wire-proxy deployment, Slack `#db-approvals` / MS Teams Two-Man Rule setup, HMAC-signed append-only ledger, and auditor-ready **SOC 2 / PCI-DSS / HIPAA / GDPR / EU AI Act compliance PDF bundles**.
+- 👉 [**Book Team Rollout / SOC 2 Audit Setup (`security@ritualdev.in`)**](mailto:security@ritualdev.in?subject=DBShield%20Team%20Rollout%20%26%20SOC%202%20Audit%20Setup) &nbsp;·&nbsp; [**Enterprise Pricing & Architecture**](https://ritualdev.in/dbshield/enterprise) &nbsp;·&nbsp; [**AgentShield Security Suite**](https://agentshield.ritualdev.in/#pricing)
 
 ### Why simple regex SQL proxies fail
 
