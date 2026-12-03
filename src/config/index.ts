@@ -27,7 +27,7 @@ export const ConfigSchema = z.object({
     .optional()
     .default([]),
   enableFormatPreservingPii: z.boolean().default(false),
-  piiPseudonymSalt: z.string().default("dbshield-default-salt"),
+  piiPseudonymSalt: z.string().optional(),
   auditLogPath: z.string().optional(),
   siemTelemetry: z
     .object({
@@ -107,7 +107,6 @@ export const DEFAULT_CONFIG: DBShieldConfig = {
   customPiiColumns: [],
   customPiiRules: [],
   enableFormatPreservingPii: false,
-  piiPseudonymSalt: "dbshield-default-salt",
   enableCostGate: true,
   maxEstimatedCost: 50000,
   warnEstimatedCost: 10000,

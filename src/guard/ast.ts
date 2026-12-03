@@ -32,16 +32,25 @@ export interface SqlNormalizationResult {
 }
 
 /**
- * Safely strips single-line (-- ...) and multi-line (/* ... *\/) SQL comments,
- * properly respecting single and double quoted string literals and escapes.
+ * Safely strips single-line (-- ...) and nested multi-line (/* ... *\/) SQL comments,
+ * unwraps MySQL executable comments (/*!...*\/), and respects single/double/dollar-quoted
+ * string literals and backslash escapes.
  */
 export function stripSqlComments(sql: string): string {
   if (!sql) return "";
   let inSingleQuote = false;
   let inDoubleQuote = false;
+  let dollarTag: string | null = null;
   let inLineComment = false;
-  let inBlockComment = false;
+  let blockCommentDepth = 0;
+  let inExecutableComment = false;
   let result = "";
+
+  const matchDollarTag = (index: number): string | null => {
+    if (sql[index] !== "$") return null;
+    const match = sql.slice(index).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+    return match ? match[0] : null;
+  };
 
   for (let i = 0; i < sql.length; i++) {
     const char = sql[i];
@@ -55,17 +64,41 @@ export function stripSqlComments(sql: string): string {
       continue;
     }
 
-    if (inBlockComment) {
-      if (char === "*" && next === "/") {
-        inBlockComment = false;
-        i++; // skip /
+    if (blockCommentDepth > 0) {
+      if (char === "/" && next === "*") {
+        blockCommentDepth++;
+        i++;
+      } else if (char === "*" && next === "/") {
+        blockCommentDepth--;
+        i++;
+      }
+      continue;
+    }
+
+    if (inExecutableComment && char === "*" && next === "/") {
+      inExecutableComment = false;
+      result += " ";
+      i++;
+      continue;
+    }
+
+    if (dollarTag !== null) {
+      if (sql.startsWith(dollarTag, i)) {
+        result += dollarTag;
+        i += dollarTag.length - 1;
+        dollarTag = null;
+      } else {
+        result += char;
       }
       continue;
     }
 
     if (inSingleQuote) {
       result += char;
-      if (char === "'" && next === "'") {
+      if (char === "\\" && next !== undefined) {
+        result += next;
+        i++;
+      } else if (char === "'" && next === "'") {
         result += next;
         i++;
       } else if (char === "'") {
@@ -76,7 +109,10 @@ export function stripSqlComments(sql: string): string {
 
     if (inDoubleQuote) {
       result += char;
-      if (char === '"' && next === '"') {
+      if (char === "\\" && next !== undefined) {
+        result += next;
+        i++;
+      } else if (char === '"' && next === '"') {
         result += next;
         i++;
       } else if (char === '"') {
@@ -92,8 +128,27 @@ export function stripSqlComments(sql: string): string {
     }
 
     if (char === "/" && next === "*") {
-      inBlockComment = true;
-      i++;
+      // Unwrap MySQL executable comments (/*!50000 DROP TABLE ... */ or /*! ... */)
+      if (sql[i + 2] === "!") {
+        inExecutableComment = true;
+        let skip = i + 3;
+        while (skip < sql.length && /\d/.test(sql[skip])) {
+          skip++;
+        }
+        result += " ";
+        i = skip - 1;
+      } else {
+        blockCommentDepth = 1;
+        i++;
+      }
+      continue;
+    }
+
+    const foundDollar = matchDollarTag(i);
+    if (foundDollar) {
+      dollarTag = foundDollar;
+      result += foundDollar;
+      i += foundDollar.length - 1;
       continue;
     }
 
@@ -286,8 +341,37 @@ export function parseSql(sql: string, dialect: DatabaseDialect = "sqlite"): Pars
 export function determineOperation(ast: unknown): SqlOperationType {
   if (!ast || typeof ast !== "object") return "UNKNOWN";
 
-  const node = ast as { type?: string; stmt?: unknown; with?: unknown };
+  const node = ast as {
+    type?: string;
+    stmt?: unknown;
+    with?: Array<{ stmt?: { ast?: unknown } | unknown }>;
+  };
   const type = (node.type || "").toLowerCase();
+
+  // Check CTEs for embedded mutations (e.g., WITH d AS (DELETE FROM users) SELECT * FROM d)
+  if (Array.isArray(node.with)) {
+    const mutationPriority: SqlOperationType[] = [
+      "DDL_DROP",
+      "DDL_TRUNCATE",
+      "DDL_ALTER",
+      "DDL_CREATE",
+      "DELETE",
+      "UPDATE",
+      "INSERT",
+    ];
+    for (const w of node.with) {
+      const cteAst =
+        w && typeof w === "object" && "stmt" in w
+          ? ((w.stmt as { ast?: unknown })?.ast ?? w.stmt)
+          : undefined;
+      if (cteAst) {
+        const cteOp = determineOperation(cteAst);
+        if (mutationPriority.includes(cteOp)) {
+          return cteOp;
+        }
+      }
+    }
+  }
 
   // If top-level statement is a CTE container or wrapper
   if ((!type || type === "with") && node.stmt) {
@@ -319,55 +403,94 @@ export function determineOperation(ast: unknown): SqlOperationType {
 export function extractTables(ast: unknown): string[] {
   if (!ast || typeof ast !== "object") return [];
 
-  const node = ast as {
-    table?: Array<{ table?: string }> | { table?: string };
-    from?: Array<{ table?: string }>;
-    name?: Array<{ table?: string }>;
-    with?: Array<{ name?: { value?: string }; stmt?: { ast?: unknown } }>;
-  };
-
   const tables = new Set<string>();
   const cteNames = new Set<string>();
+  const visited = new Set<object>();
 
-  // Check CTE (WITH clauses) for underlying target tables
-  if (Array.isArray(node.with)) {
-    for (const w of node.with) {
-      if (w.name?.value) {
-        cteNames.add(w.name.value);
-      }
-      if (w?.stmt?.ast) {
-        const innerTables = extractTables(w.stmt.ast);
-        for (const it of innerTables) {
-          tables.add(it);
+  const walk = (val: unknown): void => {
+    if (!val || typeof val !== "object") return;
+    if (visited.has(val as object)) return;
+    visited.add(val as object);
+
+    if (Array.isArray(val)) {
+      for (const item of val) walk(item);
+      return;
+    }
+
+    const obj = val as Record<string, unknown>;
+
+    if (Array.isArray(obj.with)) {
+      for (const w of obj.with) {
+        if (w && typeof w === "object") {
+          const cteObj = w as { name?: { value?: string }; stmt?: { ast?: unknown } };
+          if (cteObj.name?.value) cteNames.add(cteObj.name.value);
+          if (cteObj.stmt?.ast) walk(cteObj.stmt.ast);
+          else if (cteObj.stmt) walk(cteObj.stmt);
         }
       }
     }
-  }
 
-  // Check direct table property
-  if (Array.isArray(node.table)) {
-    for (const t of node.table) {
-      if (t?.table) tables.add(t.table);
+    // Direct table property (INSERT / UPDATE / DELETE / DDL)
+    if (Array.isArray(obj.table)) {
+      for (const t of obj.table) {
+        if (t && typeof t === "object" && typeof (t as { table?: unknown }).table === "string") {
+          tables.add((t as { table: string }).table);
+        }
+      }
+    } else if (
+      obj.table &&
+      typeof obj.table === "object" &&
+      typeof (obj.table as { table?: unknown }).table === "string"
+    ) {
+      tables.add((obj.table as { table: string }).table);
     }
-  } else if (node.table?.table) {
-    tables.add(node.table.table);
-  }
 
-  // Check from clauses
-  if (Array.isArray(node.from)) {
-    for (const f of node.from) {
-      if (f?.table) tables.add(f.table);
+    // FROM clauses (including derived subqueries)
+    if (Array.isArray(obj.from)) {
+      for (const f of obj.from) {
+        if (f && typeof f === "object") {
+          const fObj = f as { table?: unknown; expr?: { ast?: unknown } };
+          if (typeof fObj.table === "string" && fObj.table) {
+            tables.add(fObj.table);
+          }
+          if (fObj.expr?.ast) walk(fObj.expr.ast);
+          else walk(fObj);
+        }
+      }
     }
-  }
 
-  // Check name property for DDL (DROP, TRUNCATE)
-  if (Array.isArray(node.name)) {
-    for (const n of node.name) {
-      if (n?.table) tables.add(n.table);
+    // DDL target names (DROP, TRUNCATE)
+    if (Array.isArray(obj.name)) {
+      for (const n of obj.name) {
+        if (n && typeof n === "object" && typeof (n as { table?: unknown }).table === "string") {
+          tables.add((n as { table: string }).table);
+        }
+      }
     }
-  }
 
-  // Filter out temporary CTE aliases if real underlying tables exist
+    // Recurse into subqueries, UNION/_next branches, WHERE/SET/COLUMNS/VALUES/AST wrappers
+    for (const key of [
+      "_next",
+      "ast",
+      "stmt",
+      "where",
+      "columns",
+      "set",
+      "values",
+      "left",
+      "right",
+      "expr",
+      "args",
+      "value",
+    ]) {
+      if (obj[key] && typeof obj[key] === "object") {
+        walk(obj[key]);
+      }
+    }
+  };
+
+  walk(ast);
+
   const nonCteTables = Array.from(tables).filter((t) => !cteNames.has(t));
   if (nonCteTables.length > 0) {
     return nonCteTables;

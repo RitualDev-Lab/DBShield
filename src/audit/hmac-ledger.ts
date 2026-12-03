@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveCryptoSecret } from "../config/secrets.js";
 import { PiiRedactor } from "../pii/redactor.js";
 import type { RiskLevel, SqlOperationType } from "../types/index.js";
 
@@ -82,18 +83,32 @@ export class HmacAuditLedger {
   private readonly entries: AuditLedgerEntry[] = [];
   private currentSequenceNumber = 0;
   private lastHmac = HmacAuditLedger.GENESIS_HMAC;
+  private checkpointSequenceNumber = 0;
+  private checkpointHmac = HmacAuditLedger.GENESIS_HMAC;
+  private readonly checkpointFilePath?: string;
 
   constructor(options: HmacLedgerOptions = {}) {
-    this.secretKey =
-      options.secretKey ||
-      process.env.DBSHIELD_AUDIT_SECRET ||
-      "dbshield_default_audit_hmac_secret_key_32b_len";
+    this.secretKey = resolveCryptoSecret({
+      explicit: options.secretKey,
+      envVar: "DBSHIELD_AUDIT_SECRET",
+      label: "HMAC audit ledger secret",
+    });
     this.keyId = options.keyId || HmacAuditLedger.DEFAULT_KEY_ID;
     this.keysMap.set(this.keyId, this.secretKey);
 
     this.logFilePath = options.logFilePath;
+    this.checkpointFilePath = options.logFilePath
+      ? `${options.logFilePath}.checkpoint.json`
+      : undefined;
     this.maxMemoryEntries = options.maxMemoryEntries || 10000;
     this.redactor = options.redactor || new PiiRedactor();
+  }
+
+  public getCheckpoint(): { sequenceNumber: number; hmac: string } {
+    return {
+      sequenceNumber: this.checkpointSequenceNumber,
+      hmac: this.checkpointHmac,
+    };
   }
 
   /**
@@ -202,7 +217,27 @@ export class HmacAuditLedger {
 
     this.entries.push(sealedEntry);
     if (this.entries.length > this.maxMemoryEntries) {
-      this.entries.shift();
+      const evicted = this.entries.shift();
+      if (evicted) {
+        this.checkpointSequenceNumber = evicted.sequenceNumber;
+        this.checkpointHmac = evicted.entryHmac;
+        if (this.checkpointFilePath) {
+          try {
+            await fs.mkdir(path.dirname(this.checkpointFilePath), { recursive: true });
+            await fs.writeFile(
+              this.checkpointFilePath,
+              JSON.stringify({
+                sequenceNumber: this.checkpointSequenceNumber,
+                hmac: this.checkpointHmac,
+                updatedAt: new Date().toISOString(),
+              }),
+              "utf8",
+            );
+          } catch {
+            // Non-fatal checkpoint file write failure
+          }
+        }
+      }
     }
 
     // Persist to file if configured
@@ -234,8 +269,9 @@ export class HmacAuditLedger {
       };
     }
 
-    let expectedPrevHmac = HmacAuditLedger.GENESIS_HMAC;
-    let expectedSeq = this.entries[0].sequenceNumber;
+    let expectedPrevHmac =
+      this.checkpointSequenceNumber > 0 ? this.checkpointHmac : HmacAuditLedger.GENESIS_HMAC;
+    let expectedSeq = this.checkpointSequenceNumber > 0 ? this.checkpointSequenceNumber + 1 : 1;
 
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
@@ -398,5 +434,7 @@ export class HmacAuditLedger {
     this.entries.length = 0;
     this.currentSequenceNumber = 0;
     this.lastHmac = HmacAuditLedger.GENESIS_HMAC;
+    this.checkpointSequenceNumber = 0;
+    this.checkpointHmac = HmacAuditLedger.GENESIS_HMAC;
   }
 }

@@ -62,14 +62,21 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: true
+          sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Sign the Published Image with Cosign Keyless OIDC
-        if: ${{ steps.build-and-push.outputs.imageid != '' }}
+        if: steps.build-and-push.outputs.digest != ''
         run: |
           cosign sign --yes "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-and-push.outputs.digest }}"
-        env:
-          COSIGN_EXPERIMENTAL: "1"
+
+      - name: Verify Cosign Signature
+        if: steps.build-and-push.outputs.digest != ''
+        run: |
+          cosign verify "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-and-push.outputs.digest }}" \
+            --certificate-identity-regexp="https://github.com/RitualDev-Lab/" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com"

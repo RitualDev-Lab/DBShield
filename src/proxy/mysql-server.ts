@@ -2,15 +2,27 @@ import net from "node:net";
 import { AuditLogger, SiemTelemetryStreamer } from "../audit/index.js";
 import { DEFAULT_CONFIG } from "../config/index.js";
 import { SqlGuardEngine } from "../guard/engine.js";
+import { rewriteSqlWithRls } from "../guard/rls.js";
+import { VirtualSchemaManager } from "../guard/virtual-schema.js";
 import { type MetricsRegistry, getGlobalMetrics } from "../metrics/index.js";
 import type { DBShieldConfig } from "../types/index.js";
 import {
+  MYSQL_COM_QUERY,
+  MYSQL_COM_STMT_CLOSE,
+  MYSQL_COM_STMT_EXECUTE,
+  MYSQL_COM_STMT_PREPARE,
+  decodeMysqlColumnDefName,
   decodeMysqlPacket,
   encodeMysqlErrorPacket,
+  encodeMysqlQueryPacket,
   extractSqlFromMysqlPacket,
   hasCompleteMysqlPacket,
   isMysqlQueryPacket,
+  parseMysqlStmtExecute,
+  parseMysqlStmtPrepareOk,
+  reconstructMysqlPreparedSql,
 } from "./mysql-protocol.js";
+import type { ProtocolWireMasker } from "./wire-masker.js";
 
 export interface MysqlWireProxyOptions {
   listenPort?: number;
@@ -24,6 +36,11 @@ export interface MysqlWireProxyOptions {
   enableReadReplicaRouting?: boolean;
   readReplicaHost?: string;
   readReplicaPort?: number;
+  virtualSchema?: VirtualSchemaManager;
+  wireMasker?: ProtocolWireMasker;
+  tenantId?: string;
+  rlsColumn?: string;
+  role?: string;
 }
 
 export interface MysqlProxyStats {
@@ -42,6 +59,11 @@ export class MysqlWireProxy {
   private config: DBShieldConfig;
   private logger: AuditLogger;
   private sqlGuard: SqlGuardEngine;
+  private virtualSchema?: VirtualSchemaManager;
+  private wireMasker?: ProtocolWireMasker;
+  private tenantId?: string;
+  private rlsColumn?: string;
+  private role?: string;
   private metricsRegistry: MetricsRegistry;
 
   public readonly listenPort: number;
@@ -85,6 +107,15 @@ export class MysqlWireProxy {
       this.logger.setSiemStreamer(new SiemTelemetryStreamer(this.config.siemTelemetry));
     }
     this.sqlGuard = new SqlGuardEngine(this.config);
+    this.virtualSchema =
+      options.virtualSchema ??
+      (this.config.virtualSchema?.enabled
+        ? new VirtualSchemaManager(this.config.virtualSchema)
+        : undefined);
+    this.wireMasker = options.wireMasker;
+    this.tenantId = options.tenantId;
+    this.rlsColumn = options.rlsColumn;
+    this.role = options.role;
   }
 
   public getStats(): MysqlProxyStats {
@@ -162,9 +193,90 @@ export class MysqlWireProxy {
       }
     });
 
-    upstreamSocket.on("data", (data) => {
-      if (!clientSocket.destroyed) {
-        clientSocket.write(data);
+    let upstreamBuffer = Buffer.alloc(0);
+    let resultState: "idle" | "col_defs" | "rows" = "idle";
+    let expectedCols = 0;
+    let activeColumns: string[] = [];
+    const pendingPrepareSqls: string[] = [];
+    const preparedStatements = new Map<number, { sql: string; numParams: number }>();
+
+    upstreamSocket.on("data", (data: Buffer | string) => {
+      if (clientSocket.destroyed) return;
+      const chunk = typeof data === "string" ? Buffer.from(data) : data;
+      if (pendingPrepareSqls.length === 0 && !this.wireMasker) {
+        clientSocket.write(chunk);
+        return;
+      }
+      upstreamBuffer = Buffer.concat([upstreamBuffer, chunk]);
+      const outParts: Buffer[] = [];
+      while (hasCompleteMysqlPacket(upstreamBuffer)) {
+        const pkt = decodeMysqlPacket(upstreamBuffer);
+        if (!pkt) break;
+        upstreamBuffer = upstreamBuffer.subarray(pkt.raw.length);
+        const firstByte = pkt.payload[0];
+
+        if (pendingPrepareSqls.length > 0 && resultState === "idle") {
+          const prepareOk = parseMysqlStmtPrepareOk(pkt);
+          if (prepareOk) {
+            const sql = pendingPrepareSqls.shift()!;
+            preparedStatements.set(prepareOk.stmtId, {
+              sql,
+              numParams: prepareOk.numParams,
+            });
+            outParts.push(pkt.raw);
+            continue;
+          }
+          if (firstByte === 0xff) {
+            pendingPrepareSqls.shift();
+            outParts.push(pkt.raw);
+            continue;
+          }
+        }
+
+        if (!this.wireMasker) {
+          outParts.push(pkt.raw);
+          continue;
+        }
+
+        if (resultState === "idle") {
+          // Non-resultset OK/ERR/EOF/Handshake packets start with 0x00, 0xfe, 0xff or > 250 in handshake
+          if (
+            pkt.payload.length >= 1 &&
+            pkt.payload.length <= 3 &&
+            firstByte >= 1 &&
+            firstByte < 0xfb
+          ) {
+            resultState = "col_defs";
+            expectedCols = firstByte;
+            activeColumns = [];
+          }
+          outParts.push(pkt.raw);
+        } else if (resultState === "col_defs") {
+          if (firstByte === 0xfe && pkt.payload.length < 9) {
+            resultState = "rows";
+          } else {
+            const colName = decodeMysqlColumnDefName(pkt.raw);
+            if (colName !== null) activeColumns.push(colName);
+            if (activeColumns.length >= expectedCols && expectedCols > 0) {
+              // Next packet may be optional EOF (pre-CLIENT_DEPRECATE_EOF) or directly row
+              resultState = "rows";
+            }
+          }
+          outParts.push(pkt.raw);
+        } else {
+          // rows state
+          if ((firstByte === 0xfe && pkt.payload.length < 9) || firstByte === 0xff) {
+            resultState = "idle";
+            activeColumns = [];
+            expectedCols = 0;
+            outParts.push(pkt.raw);
+          } else {
+            outParts.push(this.wireMasker.maskMysqlRowPacket(pkt.raw, activeColumns));
+          }
+        }
+      }
+      if (outParts.length > 0) {
+        clientSocket.write(Buffer.concat(outParts));
       }
     });
 
@@ -203,7 +315,24 @@ export class MysqlWireProxy {
           this.stats.queriesProcessed++;
 
           const sql = extractSqlFromMysqlPacket(packet) || "";
-          const guardResult = this.sqlGuard.evaluate(sql);
+          const rawGuardResult = this.sqlGuard.evaluate(sql);
+          const vsResult = this.virtualSchema?.isEnabled()
+            ? this.virtualSchema.evaluateAccess(sql, "mysql", this.role)
+            : { allowed: true, violations: [] };
+          const guardResult = !rawGuardResult.allowed
+            ? rawGuardResult
+            : !vsResult.allowed
+              ? {
+                  allowed: false,
+                  riskLevel: "CRITICAL" as const,
+                  riskScore: 95,
+                  operation: rawGuardResult.operation,
+                  targetTables: rawGuardResult.targetTables,
+                  violations: vsResult.violations,
+                  warnings: rawGuardResult.warnings,
+                  requiresDryRun: false,
+                }
+              : rawGuardResult;
 
           if (!guardResult.allowed) {
             this.stats.queriesIntercepted++;
@@ -246,8 +375,62 @@ export class MysqlWireProxy {
             this.stats.routedToPrimary++;
           }
 
+          if (packet.command === MYSQL_COM_STMT_PREPARE) {
+            pendingPrepareSqls.push(sql);
+          }
+
+          const outgoingPacket =
+            packet.command === MYSQL_COM_QUERY && this.tenantId
+              ? (() => {
+                  const rls = rewriteSqlWithRls(sql, {
+                    tenantId: this.tenantId!,
+                    columnName: this.rlsColumn,
+                  });
+                  return rls.modified
+                    ? encodeMysqlQueryPacket(rls.sql, packet.sequenceId)
+                    : packet.raw;
+                })()
+              : packet.raw;
+
+          forwardToUpstream(outgoingPacket);
+        } else if (packet.command === MYSQL_COM_STMT_EXECUTE) {
+          this.stats.queriesProcessed++;
+          const stmtId = packet.payload.length >= 5 ? packet.payload.readUInt32LE(1) : -1;
+          const meta = preparedStatements.get(stmtId);
+          const execInfo = parseMysqlStmtExecute(packet, meta?.numParams ?? 0);
+          if (meta && execInfo) {
+            const reconstructed = reconstructMysqlPreparedSql(meta.sql, execInfo.params);
+            const rawGuard = this.sqlGuard.evaluate(reconstructed);
+            const vsEval = this.virtualSchema?.isEnabled()
+              ? this.virtualSchema.evaluateAccess(reconstructed, "mysql", this.role)
+              : { allowed: true, violations: [] };
+            if (!rawGuard.allowed || !vsEval.allowed) {
+              this.stats.queriesIntercepted++;
+              this.metricsRegistry.queriesTotal.inc({ status: "blocked" });
+              this.metricsRegistry.queriesBlockedTotal.inc({ rule: "BLOCKED" });
+              const reason =
+                (!rawGuard.allowed
+                  ? rawGuard.violations[0]?.message
+                  : vsEval.violations[0]?.message) ||
+                "Prepared statement execution blocked by DBShield guardrail.";
+              clientSocket.write(
+                encodeMysqlErrorPacket({
+                  sequenceId: packet.sequenceId + 1,
+                  errorCode: 1148,
+                  sqlState: "42000",
+                  message: `[DBSHIELD_MUTATION_GUARD] ${reason}`,
+                }),
+              );
+              continue;
+            }
+          }
+          this.stats.queriesAllowed++;
+          this.metricsRegistry.queriesTotal.inc({ status: "allowed" });
           forwardToUpstream(packet.raw);
         } else {
+          if (packet.command === MYSQL_COM_STMT_CLOSE && packet.payload.length >= 5) {
+            preparedStatements.delete(packet.payload.readUInt32LE(1));
+          }
           // Handshake, authentication, ping, or status packet
           forwardToUpstream(packet.raw);
         }

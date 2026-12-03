@@ -268,15 +268,43 @@ export interface DistributedCommitResult {
   distributedAuditId: string;
 }
 
+export interface SiemMtlsConfig {
+  cert?: string;
+  key?: string;
+  ca?: string;
+  rejectUnauthorized?: boolean;
+}
+
 export interface SiemTelemetryConfig {
   enabled: boolean;
   endpoint: string; // Remote HTTP/HTTPS webhook or SIEM collector
-  format?: "webhook" | "datadog" | "elasticsearch" | "agentshield";
+  format?:
+    | "webhook"
+    | "datadog"
+    | "elasticsearch"
+    | "agentshield"
+    | "cef"
+    | "otlp"
+    | "syslog"
+    | "s3-worm"
+    | "azure-worm";
   authToken?: string; // Bearer token or API key
   batchSize?: number; // Maximum events to queue before flushing (default 10)
   flushIntervalMs?: number; // Periodic flush interval in milliseconds (default 5000)
   streamBlockedOnly?: boolean;
   headers?: Record<string, string>; // Additional custom headers
+  mtls?: SiemMtlsConfig; // Mutual TLS client certificate configuration
+  maxRetries?: number; // Retry count with exponential backoff (default 3)
+  retryDelayMs?: number; // Base backoff delay in ms (default 100)
+  walPath?: string; // Disk-backed write-ahead spillover JSONL file for failed dispatches
+  wormRetentionDays?: number; // Object Lock / WORM immutability retention period in days
+  syslogHost?: string;
+  syslogPort?: number;
+  syslogTls?: boolean;
+  /** Optional backup region endpoints for HA failover */
+  failoverEndpoints?: string[];
+  /** Optional HTTPS_PROXY/HTTP_PROXY URL override */
+  proxyUrl?: string;
 }
 
 export interface DBShieldConfig {
@@ -336,6 +364,7 @@ export interface DBShieldConfig {
   compliance?: {
     companyName?: string;
     environment?: "production" | "staging" | "sandbox";
+    signingSecret?: string;
   };
 }
 
@@ -346,6 +375,7 @@ export interface ChatOpsConfig {
   slackChannel?: string; // Channel name or ID e.g. "#db-approvals"
   slackSigningSecret?: string; // For verifying X-Slack-Signature
   teamsWebhookUrl?: string; // Microsoft Teams connector webhook URL
+  teamsWebhookSecret?: string; // Secret/HMAC token for verifying incoming Teams webhook actions
   callbackBaseUrl?: string; // Public or internal URL where Slack sends interaction payloads
   notifyOnPending?: boolean; // default true
   notifyOnDecision?: boolean; // default true
@@ -376,6 +406,9 @@ export interface SsoConfig {
   samlEntrypoint?: string;
   samlCert?: string;
   jwtSecret?: string; // Secret for signing local session JWTs / cookies
+  jwksUri?: string; // OIDC JWKS endpoint URL for asymmetric ID token verification
+  oidcPublicKey?: string; // PEM public key or X.509 certificate for offline OIDC verification
+  jwks?: { keys: Array<Record<string, unknown>> }; // Preloaded JWKS keyset
   enforceMfa?: boolean;
 }
 
@@ -405,8 +438,16 @@ export interface ComplianceProof {
   };
 }
 
+export type ComplianceFrameworkId =
+  | "soc2"
+  | "iso27001"
+  | "hipaa"
+  | "pci_dss"
+  | "gdpr"
+  | "eu_ai_act";
+
 export interface ComplianceReportOptions {
-  framework: "soc2" | "iso27001" | "hipaa";
+  framework: ComplianceFrameworkId;
   format?: "pdf" | "html" | "json";
   outputPath?: string;
   startDate?: string;
@@ -417,8 +458,10 @@ export interface ComplianceReportOptions {
 }
 
 export interface ComplianceReportResult {
-  framework: "soc2" | "iso27001" | "hipaa";
+  framework: ComplianceFrameworkId;
   generatedAt: string;
+  startDate?: string;
+  endDate?: string;
   reportId: string;
   auditorSignature: string; // HMAC SHA-256 seal of the report payload
   status: "PASS" | "NEEDS_REVIEW" | "FAIL";

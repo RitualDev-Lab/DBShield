@@ -19,6 +19,11 @@ export interface PooledSocket<T> {
 export class HighConcurrencyConnectionPool<T extends { destroy: () => void; writable?: boolean }> {
   private readonly options: Required<ConnectionPoolOptions>;
   private readonly available: PooledSocket<T>[] = [];
+  private readonly waiters: Array<{
+    resolve: (sock: T) => void;
+    reject: (err: Error) => void;
+    timer: NodeJS.Timeout;
+  }> = [];
   private activeCount = 0;
   private isDestroyed = false;
 
@@ -52,6 +57,54 @@ export class HighConcurrencyConnectionPool<T extends { destroy: () => void; writ
     return null;
   }
 
+  public async acquireAsync(
+    factory: () => Promise<T>,
+    healthCheck?: (sock: T) => Promise<boolean> | boolean,
+  ): Promise<T> {
+    if (this.isDestroyed) {
+      throw new Error("Connection pool has been destroyed");
+    }
+
+    while (this.available.length > 0) {
+      const candidate = this.acquire();
+      if (!candidate) break;
+      const healthy = healthCheck
+        ? await Promise.resolve(healthCheck(candidate)).catch(() => false)
+        : true;
+      if (healthy) {
+        return candidate;
+      }
+      try {
+        candidate.destroy();
+      } catch {
+        // ignore
+      }
+      this.activeCount = Math.max(0, this.activeCount - 1);
+    }
+
+    if (this.trackNewConnection()) {
+      try {
+        return await factory();
+      } catch (err) {
+        this.activeCount = Math.max(0, this.activeCount - 1);
+        throw err;
+      }
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.waiters.findIndex((w) => w.resolve === resolve);
+        if (idx !== -1) this.waiters.splice(idx, 1);
+        reject(
+          new Error(
+            `Timed out waiting for pooled connection after ${this.options.acquireTimeoutMs}ms`,
+          ),
+        );
+      }, this.options.acquireTimeoutMs);
+      this.waiters.push({ resolve, reject, timer });
+    });
+  }
+
   public release(socket: T): void {
     if (this.isDestroyed || socket.writable === false) {
       try {
@@ -60,6 +113,13 @@ export class HighConcurrencyConnectionPool<T extends { destroy: () => void; writ
         // ignore
       }
       this.activeCount = Math.max(0, this.activeCount - 1);
+      return;
+    }
+
+    if (this.waiters.length > 0) {
+      const waiter = this.waiters.shift()!;
+      clearTimeout(waiter.timer);
+      waiter.resolve(socket);
       return;
     }
 

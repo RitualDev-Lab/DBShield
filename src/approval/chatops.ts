@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
+import { resolveCryptoSecret } from "../config/secrets.js";
 import type { ApprovalRequest, ChatOpsConfig } from "../types/index.js";
 import type { ApprovalQueue } from "./queue.js";
 
 export class ChatOpsNotifier {
   private readonly config: ChatOpsConfig;
   private readonly queue: ApprovalQueue;
+  private readonly actionSigningSecret: string;
 
   constructor(config: ChatOpsConfig, queue: ApprovalQueue) {
     this.config = {
@@ -14,6 +16,11 @@ export class ChatOpsNotifier {
       ...config,
     };
     this.queue = queue;
+    this.actionSigningSecret = resolveCryptoSecret({
+      explicit: config.slackSigningSecret,
+      envVar: "DBSHIELD_CHATOPS_SECRET",
+      label: "ChatOps signing secret",
+    });
 
     if (this.isEnabled()) {
       this.queue.subscribe((req) => {
@@ -241,6 +248,10 @@ export class ChatOpsNotifier {
     return card;
   }
 
+  private getActionSigningSecret(): string {
+    return this.actionSigningSecret;
+  }
+
   /**
    * Generates an HMAC-SHA256 signed action URL for 1-click approvals with timestamp expiration.
    */
@@ -251,7 +262,7 @@ export class ChatOpsNotifier {
   ): string {
     const base = (this.config.callbackBaseUrl || "http://localhost:3000").replace(/\/$/, "");
     const expires = Math.floor(Date.now() / 1000) + expiresInSeconds;
-    const secret = this.config.slackSigningSecret || "dbshield-chatops-secret";
+    const secret = this.getActionSigningSecret();
     const sig = crypto
       .createHmac("sha256", secret)
       .update(`${requestId}:${action}:${expires}`)
@@ -272,7 +283,7 @@ export class ChatOpsNotifier {
     if (Number.isNaN(expires) || Math.floor(Date.now() / 1000) > expires) {
       return false; // Expired
     }
-    const secret = this.config.slackSigningSecret || "dbshield-chatops-secret";
+    const secret = this.getActionSigningSecret();
     const expectedSig = crypto
       .createHmac("sha256", secret)
       .update(`${requestId}:${action}:${expires}`)
@@ -286,10 +297,11 @@ export class ChatOpsNotifier {
 
   /**
    * Verifies Slack request signature using SLACK_SIGNING_SECRET.
+   * Fails closed when no signing secret is configured.
    */
   public verifySlackSignature(rawBody: string, signature: string, timestamp: string): boolean {
     if (!this.config.slackSigningSecret) {
-      return true; // Skip verification if signing secret is not explicitly configured
+      return false;
     }
 
     const fiveMinutesAgo = Math.floor(Date.now() / 1000) - 60 * 5;

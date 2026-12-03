@@ -1,13 +1,17 @@
 import net from "node:net";
+import tls from "node:tls";
 import { AuditLogger, SiemTelemetryStreamer } from "../audit/index.js";
 import { DEFAULT_CONFIG } from "../config/index.js";
 import { SqlGuardEngine } from "../guard/engine.js";
+import { rewriteSqlWithRls } from "../guard/rls.js";
+import { VirtualSchemaManager } from "../guard/virtual-schema.js";
 import { type MetricsRegistry, MetricsServer, getGlobalMetrics } from "../metrics/index.js";
 import { MigrationSafetyEngine } from "../migration/index.js";
 import { SemanticIntentGuard } from "../semantic/index.js";
 import type { DBShieldConfig } from "../types/index.js";
 import {
   encodeErrorResponse,
+  encodePostgresQueryPacket,
   encodeReadyForQuery,
   encodeSslDenial,
   extractSqlFromPayload,
@@ -15,8 +19,10 @@ import {
   parseExecuteMessage,
   parseFrontendFrame,
   parseParseMessage,
+  parsePostgresRowDescription,
   reconstructParameterizedSql,
 } from "./protocol.js";
+import type { ProtocolWireMasker } from "./wire-masker.js";
 
 export interface PostgresWireProxyOptions {
   listenPort?: number;
@@ -33,6 +39,21 @@ export interface PostgresWireProxyOptions {
   enableReadReplicaRouting?: boolean;
   readReplicaHost?: string;
   readReplicaPort?: number;
+  virtualSchema?: VirtualSchemaManager;
+  wireMasker?: ProtocolWireMasker;
+  tenantId?: string;
+  rlsColumn?: string;
+  role?: string;
+  upstreamTls?:
+    | boolean
+    | {
+        rejectUnauthorized?: boolean;
+        ca?: string;
+        cert?: string;
+        key?: string;
+        servername?: string;
+        allowPlaintextFallback?: boolean;
+      };
 }
 
 export interface ProxyStats {
@@ -53,6 +74,12 @@ export class PostgresWireProxy {
   private sqlGuard: SqlGuardEngine;
   private migrationGuard: MigrationSafetyEngine;
   private semanticGuard: SemanticIntentGuard;
+  private virtualSchema?: VirtualSchemaManager;
+  private wireMasker?: ProtocolWireMasker;
+  private tenantId?: string;
+  private rlsColumn?: string;
+  private role?: string;
+  private upstreamTls?: PostgresWireProxyOptions["upstreamTls"];
   private metricsServer: MetricsServer | null = null;
   private metricsRegistry: MetricsRegistry;
 
@@ -101,6 +128,16 @@ export class PostgresWireProxy {
     this.sqlGuard = new SqlGuardEngine(this.config);
     this.migrationGuard = new MigrationSafetyEngine(this.config);
     this.semanticGuard = new SemanticIntentGuard(this.config);
+    this.virtualSchema =
+      options.virtualSchema ??
+      (this.config.virtualSchema?.enabled
+        ? new VirtualSchemaManager(this.config.virtualSchema)
+        : undefined);
+    this.wireMasker = options.wireMasker;
+    this.tenantId = options.tenantId;
+    this.rlsColumn = options.rlsColumn;
+    this.role = options.role;
+    this.upstreamTls = options.upstreamTls;
   }
 
   public getStats(): ProxyStats {
@@ -198,8 +235,115 @@ export class PostgresWireProxy {
     const blockedPortals = new Set<string>();
 
     // Create upstream connection to target PostgreSQL server
-    const upstreamSocket = new net.Socket();
-    this.activeSockets.add(upstreamSocket);
+    const rawUpstreamSocket = new net.Socket();
+    let upstreamSocket: net.Socket | tls.TLSSocket = rawUpstreamSocket;
+    this.activeSockets.add(rawUpstreamSocket);
+
+    const bindUpstreamHandlers = (sock: net.Socket | tls.TLSSocket) => {
+      sock.on("data", (data) => {
+        if (!clientSocket.destroyed && activeQueryTarget === "primary") {
+          writeMaskedBackend(data);
+        }
+      });
+      sock.on("error", (err) => {
+        if (!clientSocket.destroyed) {
+          const errorPacket = encodeErrorResponse({
+            severity: "FATAL",
+            code: "08006",
+            message: `[DBSHIELD_PROXY] Upstream PostgreSQL TLS/connection error (${this.upstreamHost}:${this.upstreamPort}): ${err.message}`,
+          });
+          clientSocket.write(errorPacket);
+          clientSocket.end();
+        }
+      });
+      sock.on("close", () => {
+        this.activeSockets.delete(sock);
+        if (!clientSocket.destroyed) {
+          clientSocket.end();
+        }
+      });
+    };
+
+    const flushQueuedToUpstream = () => {
+      upstreamConnected = true;
+      while (queuedClientPackets.length > 0) {
+        const pkt = queuedClientPackets.shift();
+        if (pkt && !upstreamSocket.destroyed) upstreamSocket.write(pkt);
+      }
+    };
+
+    if (this.upstreamTls) {
+      const tlsCfg = typeof this.upstreamTls === "object" ? this.upstreamTls : {};
+      rawUpstreamSocket.on("error", (err) => {
+        if (!clientSocket.destroyed) {
+          clientSocket.write(
+            encodeErrorResponse({
+              severity: "FATAL",
+              code: "08006",
+              message: `[DBSHIELD_PROXY] Failed to negotiate upstream TLS with ${this.upstreamHost}:${this.upstreamPort}: ${err.message}`,
+            }),
+          );
+          clientSocket.end();
+        }
+      });
+      rawUpstreamSocket.connect(this.upstreamPort, this.upstreamHost, () => {
+        // Send PostgreSQL SSLRequest (length=8, code=80877103)
+        const sslReq = Buffer.alloc(8);
+        sslReq.writeInt32BE(8, 0);
+        sslReq.writeInt32BE(80877103, 4);
+        rawUpstreamSocket.once("data", (reply: Buffer) => {
+          if (reply[0] === 0x53) {
+            // 'S' -> upgrade raw TCP socket to TLS
+            const tlsSock = tls.connect(
+              {
+                socket: rawUpstreamSocket,
+                host: this.upstreamHost,
+                servername: tlsCfg.servername || this.upstreamHost,
+                rejectUnauthorized: tlsCfg.rejectUnauthorized ?? true,
+                ...(tlsCfg.ca ? { ca: tlsCfg.ca } : {}),
+                ...(tlsCfg.cert ? { cert: tlsCfg.cert } : {}),
+                ...(tlsCfg.key ? { key: tlsCfg.key } : {}),
+              },
+              () => {
+                upstreamSocket = tlsSock;
+                this.activeSockets.add(tlsSock);
+                bindUpstreamHandlers(tlsSock);
+                flushQueuedToUpstream();
+              },
+            );
+            tlsSock.on("error", (err) => {
+              if (!clientSocket.destroyed) {
+                clientSocket.write(
+                  encodeErrorResponse({
+                    severity: "FATAL",
+                    code: "08006",
+                    message: `[DBSHIELD_PROXY] Upstream TLS handshake failed: ${err.message}`,
+                  }),
+                );
+                clientSocket.destroy();
+              }
+            });
+          } else if (tlsCfg.allowPlaintextFallback) {
+            bindUpstreamHandlers(rawUpstreamSocket);
+            flushQueuedToUpstream();
+          } else {
+            clientSocket.write(
+              encodeErrorResponse({
+                severity: "FATAL",
+                code: "08006",
+                message: "[DBSHIELD_PROXY] Upstream PostgreSQL refused SSLRequest (TLS required)",
+              }),
+            );
+            rawUpstreamSocket.destroy();
+            clientSocket.end();
+          }
+        });
+        rawUpstreamSocket.write(sslReq);
+      });
+    } else {
+      bindUpstreamHandlers(rawUpstreamSocket);
+      rawUpstreamSocket.connect(this.upstreamPort, this.upstreamHost, flushQueuedToUpstream);
+    }
 
     // Optional Read-Replica upstream connection
     let replicaSocket: net.Socket | null = null;
@@ -222,7 +366,7 @@ export class PostgresWireProxy {
 
       replicaSocket.on("data", (data) => {
         if (!clientSocket.destroyed && activeQueryTarget === "replica") {
-          clientSocket.write(data);
+          writeMaskedBackend(data);
         }
       });
 
@@ -244,43 +388,40 @@ export class PostgresWireProxy {
       if (!upstreamSocket.destroyed) upstreamSocket.end();
       if (replicaSocket && !replicaSocket.destroyed) replicaSocket.end();
     });
-    upstreamSocket.on("close", () => {
-      this.activeSockets.delete(upstreamSocket);
-    });
 
-    upstreamSocket.connect(this.upstreamPort, this.upstreamHost, () => {
-      upstreamConnected = true;
-      // Flush any queued packets
-      while (queuedClientPackets.length > 0) {
-        const pkt = queuedClientPackets.shift();
-        if (pkt) upstreamSocket.write(pkt);
+    // Pipe upstream responses back to client with optional ProtocolWireMasker
+    let backendBuffer = Buffer.alloc(0);
+    let activeColumns: string[] = [];
+    const writeMaskedBackend = (chunk: Buffer | string) => {
+      const rawBuf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      if (!this.wireMasker) {
+        clientSocket.write(rawBuf);
+        return;
       }
-    });
-
-    // Pipe upstream responses back to client
-    upstreamSocket.on("data", (data) => {
-      if (!clientSocket.destroyed && activeQueryTarget === "primary") {
-        clientSocket.write(data);
+      backendBuffer = Buffer.concat([backendBuffer, rawBuf]);
+      const outParts: Buffer[] = [];
+      while (backendBuffer.length >= 5) {
+        const msgLen = backendBuffer.readInt32BE(1);
+        const frameLen = 1 + msgLen;
+        if (msgLen < 4 || frameLen > backendBuffer.length) break;
+        const frame = backendBuffer.subarray(0, frameLen);
+        backendBuffer = backendBuffer.subarray(frameLen);
+        if (frame[0] === 0x54) {
+          // 'T' RowDescription -> capture column names for subsequent 'D' rows
+          activeColumns = parsePostgresRowDescription(frame);
+          outParts.push(frame);
+        } else if (frame[0] === 0x44) {
+          // 'D' DataRow -> mask configured sensitive columns
+          outParts.push(this.wireMasker.maskPostgresDataRow(frame, activeColumns));
+        } else {
+          if (frame[0] === 0x5a) activeColumns = []; // 'Z' ReadyForQuery resets result columns
+          outParts.push(frame);
+        }
       }
-    });
-
-    upstreamSocket.on("error", (err) => {
-      if (!clientSocket.destroyed) {
-        const errorPacket = encodeErrorResponse({
-          severity: "FATAL",
-          code: "08006",
-          message: `[DBSHIELD_PROXY] Failed to connect to upstream PostgreSQL server at ${this.upstreamHost}:${this.upstreamPort}: ${err.message}`,
-        });
-        clientSocket.write(errorPacket);
-        clientSocket.end();
+      if (outParts.length > 0) {
+        clientSocket.write(Buffer.concat(outParts));
       }
-    });
-
-    upstreamSocket.on("close", () => {
-      if (!clientSocket.destroyed) {
-        clientSocket.end();
-      }
-    });
+    };
 
     const forwardToUpstream = (data: Buffer) => {
       if (upstreamConnected && !upstreamSocket.destroyed) {
@@ -295,7 +436,22 @@ export class PostgresWireProxy {
       clientBuffer = Buffer.concat([clientBuffer, buf]);
 
       while (clientBuffer.length > 0) {
-        const parsed = parseFrontendFrame(clientBuffer, expectingStartup);
+        let parsed: ReturnType<typeof parseFrontendFrame>;
+        try {
+          parsed = parseFrontendFrame(clientBuffer, expectingStartup);
+        } catch (err) {
+          if (!clientSocket.destroyed) {
+            clientSocket.write(
+              encodeErrorResponse({
+                severity: "ERROR",
+                code: "08P01",
+                message: `Protocol violation: ${(err as Error).message}`,
+              }),
+            );
+            clientSocket.destroy();
+          }
+          return;
+        }
         if (!parsed) {
           // Incomplete frame, wait for more chunks
           break;
@@ -440,6 +596,17 @@ export class PostgresWireProxy {
             operation: evaluation.operation,
           });
 
+          const outgoingPacket =
+            message.type === "Query" && this.tenantId
+              ? (() => {
+                  const rls = rewriteSqlWithRls(sql, {
+                    tenantId: this.tenantId!,
+                    columnName: this.rlsColumn,
+                  });
+                  return rls.modified ? encodePostgresQueryPacket(rls.sql) : message.raw;
+                })()
+              : message.raw;
+
           const isSelect = evaluation.operation === "SELECT";
           const shouldRouteToReplica =
             this.enableReadReplicaRouting && Boolean(this.readReplicaHost) && isSelect;
@@ -448,15 +615,15 @@ export class PostgresWireProxy {
             this.stats.routedToReplica++;
             if (replicaSocket && replicaConnected && !replicaSocket.destroyed) {
               activeQueryTarget = "replica";
-              replicaSocket.write(message.raw);
+              replicaSocket.write(outgoingPacket);
             } else {
               activeQueryTarget = "primary";
-              forwardToUpstream(message.raw);
+              forwardToUpstream(outgoingPacket);
             }
           } else {
             this.stats.routedToPrimary++;
             activeQueryTarget = "primary";
-            forwardToUpstream(message.raw);
+            forwardToUpstream(outgoingPacket);
           }
           continue;
         }
@@ -558,6 +725,23 @@ export class PostgresWireProxy {
     const astResult = this.sqlGuard.evaluate(sql);
     if (!astResult.allowed) {
       return astResult;
+    }
+
+    // 1b. Virtual Schema & Column RBAC Policy
+    if (this.virtualSchema?.isEnabled()) {
+      const vsEval = this.virtualSchema.evaluateAccess(sql, "postgres", this.role);
+      if (!vsEval.allowed) {
+        return {
+          allowed: false,
+          riskLevel: "CRITICAL" as const,
+          riskScore: 95,
+          operation: astResult.operation,
+          targetTables: astResult.targetTables,
+          violations: vsEval.violations,
+          warnings: astResult.warnings,
+          requiresDryRun: false,
+        };
+      }
     }
 
     // 2. Migration & DDL Guard

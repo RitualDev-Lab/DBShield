@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { stripSqlComments } from "../guard/ast.js";
+import { type SharedStateStore, createConfiguredStateStore } from "../state/store.js";
 
 export interface TokenContext {
   databaseIdentity?: string;
@@ -35,10 +36,12 @@ export class CommitTokenManager {
   private readonly ttlMs: number;
   private readonly activeTokens = new Map<string, CommitTokenPayload>();
   private readonly consumedTokens = new Map<string, number>(); // tokenId -> expiresAt
+  private readonly store: SharedStateStore;
 
-  constructor(secret?: string, ttlSeconds = 60) {
+  constructor(secret?: string, ttlSeconds = 60, store?: SharedStateStore) {
     this.secret = secret || randomBytes(32).toString("hex");
     this.ttlMs = ttlSeconds * 1000;
+    this.store = store ?? createConfiguredStateStore();
   }
 
   /**
@@ -110,12 +113,94 @@ export class CommitTokenManager {
     const token = `${tokenId}.${signature}`;
 
     this.activeTokens.set(tokenId, payload);
+    const ttlSec = Math.max(1, Math.ceil(this.ttlMs / 1000) + 300);
+    void this.store
+      .set(`commit_token:active:${tokenId}`, JSON.stringify(payload), ttlSec)
+      .catch(() => {});
 
     return {
       token,
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresInSeconds: Math.round(this.ttlMs / 1000),
     };
+  }
+
+  public async issueTokenAsync(
+    sql: string,
+    affectedRows: number,
+    targetTables: string[],
+    params: unknown[] = [],
+    context?: TokenContext,
+  ): Promise<{ token: string; expiresAt: string; expiresInSeconds: number }> {
+    const res = this.issueToken(sql, affectedRows, targetTables, params, context);
+    const [tokenId] = res.token.split(".");
+    const payload = this.activeTokens.get(tokenId);
+    if (payload) {
+      const ttlSec = Math.max(1, Math.ceil(this.ttlMs / 1000) + 300);
+      await this.store.set(`commit_token:active:${tokenId}`, JSON.stringify(payload), ttlSec);
+    }
+    return res;
+  }
+
+  public async verifyAndConsumeAsync(
+    token: string,
+    sql: string,
+    params: unknown[] = [],
+    context?: TokenContext,
+  ): Promise<VerificationResult> {
+    const parts = token.split(".");
+    if (parts.length !== 2) {
+      return { valid: false, error: "TOKEN_NOT_FOUND" };
+    }
+    const [tokenId, signature] = parts;
+
+    const alreadyConsumed = await this.store.get(`commit_token:consumed:${tokenId}`);
+    if (alreadyConsumed !== null || this.consumedTokens.has(tokenId)) {
+      return { valid: false, error: "TOKEN_ALREADY_USED" };
+    }
+
+    let payload = this.activeTokens.get(tokenId);
+    if (!payload) {
+      const storedRaw = await this.store.get(`commit_token:active:${tokenId}`);
+      if (storedRaw) {
+        payload = JSON.parse(storedRaw) as CommitTokenPayload;
+      }
+    }
+    if (!payload) {
+      return { valid: false, error: "TOKEN_NOT_FOUND" };
+    }
+    if (Date.now() > payload.expiresAt) {
+      return { valid: false, error: "TOKEN_EXPIRED" };
+    }
+    if (signature !== this.signPayload(payload)) {
+      return { valid: false, error: "TOKEN_NOT_FOUND" };
+    }
+    if (CommitTokenManager.hashQuery(sql) !== payload.sqlHash) {
+      return { valid: false, error: "QUERY_TAMPERED" };
+    }
+    if (CommitTokenManager.hashParams(params) !== payload.paramsHash) {
+      return { valid: false, error: "PARAMS_MISMATCH" };
+    }
+    const currentOpHash = CommitTokenManager.hashOperation(sql, params, {
+      databaseIdentity: payload.databaseIdentity ?? context?.databaseIdentity,
+      safetyTier: payload.safetyTier ?? context?.safetyTier,
+    });
+    if (currentOpHash !== payload.operationHash) {
+      return { valid: false, error: "QUERY_TAMPERED" };
+    }
+
+    const claimed = await this.store.setNx(
+      `commit_token:consumed:${tokenId}`,
+      String(payload.expiresAt),
+      Math.max(60, Math.ceil((payload.expiresAt - Date.now()) / 1000) + 300),
+    );
+    if (!claimed) {
+      return { valid: false, error: "TOKEN_ALREADY_USED" };
+    }
+    await this.store.del(`commit_token:active:${tokenId}`);
+    this.activeTokens.delete(tokenId);
+    this.consumedTokens.set(tokenId, payload.expiresAt);
+    return { valid: true, payload };
   }
 
   public verifyAndConsume(
@@ -177,6 +262,10 @@ export class CommitTokenManager {
     // Mark token as consumed immediately
     this.activeTokens.delete(tokenId);
     this.consumedTokens.set(tokenId, payload.expiresAt);
+    void this.store.del(`commit_token:active:${tokenId}`).catch(() => {});
+    void this.store
+      .set(`commit_token:consumed:${tokenId}`, String(payload.expiresAt), 300)
+      .catch(() => {});
 
     return {
       valid: true,

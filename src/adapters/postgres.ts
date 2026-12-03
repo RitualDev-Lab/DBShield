@@ -50,11 +50,13 @@ export class PostgresAdapter implements DatabaseAdapter {
     this.statementTimeoutMs = statementTimeoutMs;
 
     if (typeof connection === "string") {
-      let isCloud = false;
+      let useSsl = false;
+      let allowInsecureNoVerify = false;
       try {
         const parsed = new URL(connection);
         const hostname = parsed.hostname.toLowerCase();
         const searchParams = parsed.searchParams;
+        const sslMode = (searchParams.get("sslmode") || "").toLowerCase();
         const isCloudHost =
           hostname === "neon.tech" ||
           hostname.endsWith(".neon.tech") ||
@@ -64,15 +66,19 @@ export class PostgresAdapter implements DatabaseAdapter {
           hostname.endsWith(".render.com") ||
           hostname === "amazonaws.com" ||
           hostname.endsWith(".amazonaws.com");
-        const hasSslMode =
-          searchParams.get("sslmode") === "require" || parsed.search.includes("sslmode=require");
-        isCloud = isCloudHost || hasSslMode;
+        useSsl =
+          isCloudHost ||
+          sslMode === "require" ||
+          sslMode === "verify-ca" ||
+          sslMode === "verify-full";
+        allowInsecureNoVerify = sslMode === "no-verify";
       } catch {
-        isCloud =
-          /sslmode=require/i.test(connection) ||
+        useSsl =
+          /sslmode=(?:require|verify-ca|verify-full)/i.test(connection) ||
           /@([a-zA-Z0-9.-]+\.)?(neon\.tech|supabase\.co|render\.com|amazonaws\.com)([:/]|$)/i.test(
             connection,
           );
+        allowInsecureNoVerify = /sslmode=no-verify/i.test(connection);
       }
 
       this.config = {
@@ -80,7 +86,7 @@ export class PostgresAdapter implements DatabaseAdapter {
         max: 10,
         idleTimeoutMillis: 30000,
         connectionTimeoutMillis: 5000,
-        ...(isCloud ? { ssl: { rejectUnauthorized: false } } : {}),
+        ...(useSsl ? { ssl: { rejectUnauthorized: !allowInsecureNoVerify } } : {}),
       };
     } else {
       const {
@@ -176,12 +182,15 @@ export class PostgresAdapter implements DatabaseAdapter {
     }
 
     const upper = stripped.trim().toUpperCase();
+    const isCteWithMutation =
+      upper.startsWith("WITH") &&
+      /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE)\b/i.test(upper);
     const isRowReturningCandidate =
-      upper.startsWith("SELECT") ||
-      upper.startsWith("WITH") ||
-      upper.startsWith("SHOW") ||
-      upper.startsWith("EXPLAIN") ||
-      upper.includes("RETURNING");
+      !isCteWithMutation &&
+      (upper.startsWith("SELECT") ||
+        upper.startsWith("WITH") ||
+        upper.startsWith("SHOW") ||
+        upper.startsWith("EXPLAIN"));
 
     if (isRowReturningCandidate) {
       const maxRows = options?.maxRows ?? this.defaultMaxRows ?? 500;
@@ -278,11 +287,16 @@ export class PostgresAdapter implements DatabaseAdapter {
 
       await client.query("COMMIT;");
       const executionTimeMs = Number((performance.now() - startTime).toFixed(2));
+      const maxRows = options?.maxRows ?? this.defaultMaxRows ?? 500;
+      const resultRows = Array.isArray(result.rows)
+        ? (result.rows as Record<string, unknown>[]).slice(0, maxRows)
+        : [];
+      const columns = result.fields ? result.fields.map((f) => f.name) : [];
 
       return {
-        rows: [],
+        rows: resultRows,
         rowCount: changes,
-        columns: [],
+        columns,
         executionTimeMs,
         redactedColumns: [],
         auditId,

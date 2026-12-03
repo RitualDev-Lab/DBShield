@@ -138,8 +138,17 @@ export class SemanticIntentGuard {
       };
     }
 
-    // Only INSERT and UPDATE mutate column values
-    const isMutation = upper.startsWith("UPDATE") || upper.startsWith("INSERT");
+    // Detect INSERT and UPDATE mutations, including CTE-prefixed mutations (WITH ... UPDATE/INSERT ...)
+    const parsed = parseSql(stripped, this.config.dialect);
+    const hasParsedInsertOrUpdate = parsed.statements.some(
+      (s) => s.operation === "UPDATE" || s.operation === "INSERT",
+    );
+    const isCteInsertOrUpdate = upper.startsWith("WITH") && /\b(?:UPDATE|INSERT)\b/i.test(upper);
+    const isMutation =
+      upper.startsWith("UPDATE") ||
+      upper.startsWith("INSERT") ||
+      hasParsedInsertOrUpdate ||
+      isCteInsertOrUpdate;
     if (!isMutation) {
       return {
         allowed: true,
