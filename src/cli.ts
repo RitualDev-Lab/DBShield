@@ -28,6 +28,7 @@ const HELP_TEXT = `
 
   COMMANDS:
     start                Launch the MCP server on stdio transport (default)
+    demo                 Run live SQL block, PII redaction & Slack approval demo
     proxy                Launch PostgreSQL wire-protocol proxy on TCP port (default: 5433)
     top                  Launch live interactive terminal process & query monitor
     audit [path]         Audit SQL migration files & schemas for lock hazards & drops
@@ -106,6 +107,13 @@ async function main() {
   }
 
   switch (command) {
+    case "demo": {
+      const { runDbShieldDemo } = await import("./demo.js");
+      await runDbShieldDemo();
+      process.exit(0);
+      break;
+    }
+
     case "report": {
       const config = await loadConfig();
       const compIdx = args.indexOf("--compliance");
