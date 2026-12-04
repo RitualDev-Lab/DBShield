@@ -9,7 +9,7 @@
     "url": "https://github.com/RitualDev-Lab/DBShield",
     "source": "github"
   },
-  "website": "https://ritualdev.in/dbshield",
+  "website": "https://ritualdev.in/dbshield/",
   "packages": [
     {
       "registryType": "npm",

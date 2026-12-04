@@ -239,7 +239,6 @@ Open `http://localhost:3100` to inspect live agent queries, risk scores, PII red
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/RitualDev-Lab/DBShield/main/schema.json",
   "dialect": "sqlite",
   "storagePath": "./dev.db",
   "safetyTier": "BALANCED",
