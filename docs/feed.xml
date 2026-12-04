@@ -5,14 +5,14 @@
     <link>https://ritualdev.in/dbshield/</link>
     <description>Safety-First Database Guardrail &amp; Sandboxing MCP Server for AI Coding Agents</description>
     <language>en-us</language>
-    <lastBuildDate>Fri, 06 Nov 2026 12:00:00 +0000</lastBuildDate>
-    <atom:link href="https://ritualdev.in/dbshield/feed.xml" rel="self" type="application/rss+xml"/>
+    <lastBuildDate>Fri, 04 Dec 2026 00:00:00 +0000</lastBuildDate>
+    <atom:link href="https://ritualdev-lab.github.io/DBShield/feed.xml" rel="self" type="application/rss+xml"/>
     <item>
-      <title>DBShield v0.2.0 Enterprise Release: PostgreSQL Protocol 3.0 Wire Proxy &amp; Two-Phase Dry-Run</title>
-      <link>https://github.com/RitualDev-Lab/DBShield/releases/tag/v0.2.0</link>
-      <description>Includes AST tautology detection, virtual schema masking, PII redactors, ChatOps Slack/Teams approvals, and sub-millisecond wire-level proxying.</description>
-      <pubDate>Fri, 06 Nov 2026 10:00:00 +0000</pubDate>
-      <guid>https://github.com/RitualDev-Lab/DBShield/releases/tag/v0.2.0</guid>
+      <title>DBShield v0.2.1 Enterprise Release: PostgreSQL Wire Proxy, Slack Approvals &amp; Compliance Packs</title>
+      <link>https://github.com/RitualDev-Lab/DBShield/releases/tag/v0.2.1</link>
+      <description>Includes AST tautology detection, virtual schema masking, PII redactors, ChatOps Slack/Teams approvals, SOC 2 / HIPAA / PCI-DSS / EU AI Act compliance PDF reports, and sub-millisecond wire-level proxying.</description>
+      <pubDate>Fri, 04 Dec 2026 00:00:00 +0000</pubDate>
+      <guid>https://github.com/RitualDev-Lab/DBShield/releases/tag/v0.2.1</guid>
     </item>
   </channel>
 </rss>

@@ -11,6 +11,8 @@
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="alternate" type="text/plain" href="llms.txt" title="DBShield LLMs.txt Context for AI Agents">
   <link rel="alternate" type="text/plain" href="llms-full.txt" title="DBShield Full LLMs Context">
+  <link rel="alternate" type="text/plain" href="llms-small.txt" title="DBShield Compact LLMs Context">
+  <link rel="alternate" type="text/plain" href=".well-known/llms.txt" title="DBShield RFC LLMs Context">
   <link rel="alternate" type="application/rss+xml" title="DBShield Security Updates &amp; Changelog" href="feed.xml">
 
   <!-- Open Graph / Social Media -->
@@ -18,14 +20,16 @@
   <meta property="og:url" content="https://ritualdev.in/dbshield/">
   <meta property="og:title" content="DBShield — Safety-First Database Guardrail &amp; Wire Proxy for AI Agents">
   <meta property="og:description" content="Protect your databases from accidental bulk deletes, catastrophic drops, locks, and PII leaks when paired with Cursor, Claude Desktop, Antigravity, or Windsurf.">
-  <meta property="og:image" content="https://ritualdev.in/dbshield/logo.png">
+  <meta property="og:image" content="https://ritualdev.in/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
 
   <!-- Twitter Cards -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://ritualdev.in/dbshield/">
   <meta name="twitter:title" content="DBShield — Database Guardrail for AI Agents">
   <meta name="twitter:description" content="Zero-overhead SQL AST guardrail, two-phase transaction dry-run, and wire-level PII masking for AI coding assistants.">
-  <meta name="twitter:image" content="https://ritualdev.in/dbshield/logo.png">
+  <meta name="twitter:image" content="https://ritualdev.in/og-image.png">
 
   <!-- JSON-LD Structured Data (AEO & GEO Optimization) -->
   <script type="application/ld+json">
@@ -38,7 +42,10 @@
         "url": "https://ritualdev.in/dbshield/",
         "operatingSystem": "macOS, Linux, Windows",
         "applicationCategory": "SecurityApplication",
-        "softwareVersion": "0.2.0",
+        "softwareVersion": "0.2.1",
+        "license": "https://opensource.org/licenses/MIT",
+        "codeRepository": "https://github.com/RitualDev-Lab/DBShield",
+        "downloadUrl": "https://www.npmjs.com/package/@ritualdev-lab/dbshield",
         "description": "Safety-first database guardrail, virtual schema masking wire proxy, and MCP server for autonomous AI coding agents.",
         "offers": {
           "@type": "Offer",
@@ -48,7 +55,13 @@
         "author": {
           "@type": "Organization",
           "name": "RitualDev Lab",
-          "url": "https://github.com/RitualDev-Lab"
+          "url": "https://ritualdev.in/",
+          "sameAs": [
+            "https://github.com/RitualDev-Lab",
+            "https://github.com/RitualDev-Lab/DBShield",
+            "https://www.npmjs.com/package/@ritualdev-lab/dbshield",
+            "https://pypi.org/project/dbshield-defense/"
+          ]
         }
       },
       {
@@ -56,26 +69,26 @@
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "What is DBShield?",
+            "name": "How does DBShield differ from standard database firewalls?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "DBShield is an open-source database security gateway, virtual schema masking proxy, and MCP server that prevents AI coding agents (Cursor, Claude, Windsurf, Antigravity) from executing destructive drops, unconstrained bulk mutations, or leaking customer PII."
+              "text": "Traditional firewalls look for SQL injection from web users. DBShield is designed for autonomous AI coding agents: it enforces AST row thresholds, blocks missing WHERE clauses, masks PII before entering LLM context windows, and simulates mutations via two-phase dry-run transactions."
             }
           },
           {
             "@type": "Question",
-            "name": "How does DBShield prevent accidental data loss?",
+            "name": "Can DBShield be used with ORMs like Prisma or Drizzle?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "DBShield uses an AST-level query parser to detect missing WHERE clauses and tautologies (such as WHERE 1=1), and executes mutations in a two-phase transaction rollback block (BEGIN ... ROLLBACK) to preview impacts before issuing cryptographic commit tokens."
+              "text": "Yes. DBShield exposes a standard PostgreSQL Protocol 3.0 wire proxy on port 5433 with sub-millisecond overhead so any ORM (Prisma, Drizzle, TypeORM, SQLAlchemy) works seamlessly."
             }
           },
           {
             "@type": "Question",
-            "name": "What is the performance overhead of the DBShield PostgreSQL wire proxy?",
+            "name": "Is DBShield open source?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "The DBShield PostgreSQL Protocol 3.0 wire proxy introduces sub-millisecond overhead (less than 0.42 ms) with zero-copy stream parsing and connection pooling."
+              "text": "Yes. DBShield is licensed under the permissive MIT license and maintained by RitualDev Lab."
             }
           }
         ]
@@ -585,7 +598,7 @@
 
       <div class="faq-item" id="team-rollout" style="border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.08);">
         <h3>Team Rollout / AI Agent Security &amp; SOC 2 Audit Setup ($299–$999/team)</h3>
-        <p>Need turnkey DBShield wire-proxy setup, Slack/Teams Two-Man SQL Approvals, and signed <strong>SOC 2 / PCI-DSS v4.0 / HIPAA / GDPR / EU AI Act compliance PDF bundles</strong> for your engineering team? <a href="mailto:security@ritualdev.in?subject=DBShield%20Team%20Rollout%20%26%20SOC%202%20Audit%20Setup" style="color: #38bdf8; text-decoration: underline;">Book Team Rollout (security@ritualdev.in)</a> or explore <a href="https://agentshield.ritualdev.in/#pricing" style="color: #38bdf8; text-decoration: underline;">Team &amp; Enterprise Plans</a>.</p>
+        <p>Need turnkey DBShield wire-proxy setup, Slack/Teams Two-Man SQL Approvals, and signed <strong>SOC 2 / PCI-DSS v4.0 / HIPAA / GDPR / EU AI Act compliance PDF bundles</strong> for your engineering team? <a href="mailto:security@ritualdev.in?subject=DBShield%20Team%20Rollout%20%26%20SOC%202%20Audit%20Setup" style="color: #38bdf8; text-decoration: underline;">Book Team Rollout (security@ritualdev.in)</a> or explore <a href="https://ritualdev.in/agentshield/#pricing" style="color: #38bdf8; text-decoration: underline;">Team &amp; Enterprise Plans</a>.</p>
       </div>
     </div>
   </section>
@@ -596,7 +609,7 @@
       <p>&copy; 2026 RitualDev Lab. Open Source MIT License.</p>
       <p style="margin-top: 8px;">
         <a href="https://ritualdev.in" style="color: var(--text-dim); margin: 0 10px;">RitualDev</a> &bull;
-        <a href="https://agentshield.ritualdev.in" style="color: var(--text-dim); margin: 0 10px;">AgentShield</a> &bull;
+        <a href="https://ritualdev.in/agentshield/" style="color: var(--text-dim); margin: 0 10px;">AgentShield</a> &bull;
         <a href="https://github.com/RitualDev-Lab/DBShield" style="color: var(--text-dim); margin: 0 10px;">GitHub</a> &bull;
         <a href="llms.txt" style="color: var(--text-dim); margin: 0 10px;">llms.txt</a>
       </p>

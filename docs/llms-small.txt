@@ -1,0 +1,6 @@
+# DBShield (Compact)
+> SQL AST Guardrail, Wire Proxy & Two-Man Approval MCP Server (`@ritualdev-lab/dbshield` v0.2.1).
+Canonical: https://ritualdev.in/dbshield/ | Repo: https://github.com/RitualDev-Lab/DBShield
+Install/Demo: `npx @ritualdev-lab/dbshield demo` | MCP: `npx @ritualdev-lab/dbshield start`
+MCP Tools: `db_status`, `db_describe_schema`, `db_query`, `db_dry_run`, `db_commit`
+Full Reference: https://ritualdev-lab.github.io/DBShield/llms-full.txt

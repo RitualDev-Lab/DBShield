@@ -1,0 +1,11 @@
+{
+  "schema_version": "v1",
+  "name_for_human": "DBShield",
+  "name_for_model": "dbshield",
+  "description_for_human": "Database guardrail wire proxy and MCP server preventing destructive SQL and PII leaks from AI coding agents.",
+  "description_for_model": "Use DBShield MCP tools (db_status, db_describe_schema, db_query, db_dry_run, db_commit) or PostgreSQL wire proxy to protect production and staging databases from autonomous AI agent mutations.",
+  "auth": { "type": "none" },
+  "logo_url": "https://ritualdev.in/logo.png",
+  "contact_email": "security@ritualdev.in",
+  "legal_info_url": "https://ritualdev.in/terms/"
+}

@@ -1,7 +1,8 @@
 # DBShield: Full Technical Context & MCP Specification for AI Agents
 Canonical URL: https://ritualdev.in/dbshield/
+Docs Mirror: https://ritualdev-lab.github.io/DBShield/
 Repository: https://github.com/RitualDev-Lab/DBShield
-Package: @ritualdev-lab/dbshield (v0.2.0)
+Package: @ritualdev-lab/dbshield (v0.2.1) | Python SDK: dbshield-defense
 License: MIT
 Maintainer: RitualDev Lab (security@ritualdev.in)
 
@@ -55,53 +56,27 @@ DBShield operates with a zero-external-telemetry, 100% air-gapped local architec
 ## MCP Tools Reference
 When running as an MCP server (`npx @ritualdev-lab/dbshield start`), DBShield provides the following tools:
 
-- `execute_query`:
-  Description: Safely executes a SQL query through DBShield guardrails with automatic PII masking and row limits.
-  Parameters:
-    - `query` (string, required): SQL query to execute.
-    - `dryRun` (boolean, optional): If true, simulates inside a transaction rollback block.
-    - `commitToken` (string, optional): Required to commit a previously simulated mutation.
-
-- `inspect_schema`:
-  Description: Safely inspects tables, columns, indexes, and foreign keys through virtual schema masking.
-  Parameters:
-    - `tableName` (string, optional): Specific table to inspect. If omitted, returns all permitted tables.
-
-- `simulate_mutation`:
-  Description: Two-phase dry-run simulation of an INSERT, UPDATE, or DELETE query.
-  Parameters:
-    - `query` (string, required): The mutation query to simulate.
-  Returns:
-    - `affectedRows`: Number of rows affected.
-    - `commitToken`: Cryptographic token required to execute the actual commit.
-    - `expiresAt`: ISO 8601 timestamp of token expiration.
-
-- `explain_query`:
-  Description: Evaluates query execution plan and provides index optimization advice.
-  Parameters:
-    - `query` (string, required): SQL query to explain.
-
-- `verify_compliance`:
-  Description: Audits current database security configuration against SOC 2 and ISO 27001 controls.
-  Parameters:
-    - `framework` (enum: ["soc2", "iso27001"]): Compliance standard to evaluate.
+- `db_status`: Inspects gateway connectivity, active safety tier (`STRICT`, `BALANCED`, `DEV`), cost gate, and database statistics.
+- `db_describe_schema`: Safely inspects allowed tables, columns, and indexes through virtual schema masking.
+- `db_query`: Executes bounded SELECT queries through SQL AST guardrails with automatic PII masking and row limits.
+- `db_dry_run`: Tests INSERT, UPDATE, or DELETE mutations inside an auto-rollback transaction (`BEGIN ... ROLLBACK`) returning affected row deltas and a cryptographic commit token.
+- `db_commit`: Commits a simulated mutation once signed or approved via Slack/Teams two-man approval.
 
 ## CLI Usage Reference
-- `dbshield start`: Launch MCP server on stdio transport.
-- `dbshield proxy [--port 5433] [--upstream-host 127.0.0.1] [--upstream-port 5432]`: Launch PostgreSQL wire proxy.
-- `dbshield dashboard [--port 3100]`: Launch query approval feed and web dashboard.
-- `dbshield report [--compliance soc2|iso27001] [--format html|pdf|json]`: Generate compliance audit report.
-- `dbshield status`: Check database connection and active safety parameters.
-- `dbshield init`: Generate starter `dbshield.config.json`.
-- `dbshield install-claude`: Auto-configure Claude Desktop (`claude_desktop_config.json`).
-- `dbshield install-cursor`: Auto-configure Cursor (`.cursor/mcp.json`).
-- `dbshield top`: Live ANSI terminal monitor of active agent sessions, proxy connections, and queries.
-- `dbshield audit`: Static analysis scanning migration files and schemas for hazards.
+- `npx @ritualdev-lab/dbshield demo`: Interactive 45s disaster-prevention demo (blocks `DROP TABLE`, unindexed scans, scrubs PII, emits Slack approval card).
+- `npx @ritualdev-lab/dbshield start`: Launch MCP server on stdio transport.
+- `npx @ritualdev-lab/dbshield proxy [--port 5433]`: Launch PostgreSQL wire proxy.
+- `npx @ritualdev-lab/dbshield dashboard [--port 3100]`: Launch query approval feed and web dashboard.
+- `npx @ritualdev-lab/dbshield report [--compliance soc2|hipaa|pci_dss|gdpr|eu_ai_act] [--format html|pdf|json]`: Generate compliance audit report.
+- `npx @ritualdev-lab/dbshield status`: Check database connection and active safety parameters.
+- `npx @ritualdev-lab/dbshield init`: Generate starter `dbshield.config.json`.
+- `npx @ritualdev-lab/dbshield install-claude`: Auto-configure Claude Desktop (`claude_desktop_config.json`).
+- `npx @ritualdev-lab/dbshield install-cursor`: Auto-configure Cursor (`.cursor/mcp.json`).
+- `npx @ritualdev-lab/dbshield audit`: Static analysis scanning migration files and schemas for hazards.
 
 ## Configuration Schema (`dbshield.config.json`)
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/RitualDev-Lab/DBShield/main/schema.json",
   "dialect": "postgres",
   "storagePath": "./dev.db",
   "upstreamHost": "127.0.0.1",

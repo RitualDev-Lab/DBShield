@@ -1,0 +1,7 @@
+# DBShield
+> Database Guardrail, Virtual Schema Masking & Wire Proxy for Autonomous AI Agents
+Canonical: https://ritualdev.in/dbshield/
+Docs: https://ritualdev-lab.github.io/DBShield/
+Full: https://ritualdev-lab.github.io/DBShield/llms-full.txt
+Compact: https://ritualdev-lab.github.io/DBShield/llms-small.txt
+Repository: https://github.com/RitualDev-Lab/DBShield
