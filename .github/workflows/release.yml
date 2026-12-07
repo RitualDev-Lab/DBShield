@@ -79,7 +79,7 @@ jobs:
       - name: Generate SLSA Build Provenance Attestation
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: 'release-artifacts/*.tgz'
+          subject-path: './release-artifacts/*.tgz'
 
       - name: Generate CycloneDX SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -106,7 +106,7 @@ jobs:
         uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
         with:
           files: |
-            release-artifacts/*.tgz
+            ./release-artifacts/*.tgz
             sboms/*.sbom.json
           generate_release_notes: true
           draft: false
@@ -115,6 +115,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish to npm with Provenance
-        run: npm publish release-artifacts/*.tgz --access public --provenance
+        run: npm publish ./release-artifacts/*.tgz --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
