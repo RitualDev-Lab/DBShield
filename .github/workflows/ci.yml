@@ -128,7 +128,7 @@ jobs:
 
       - name: Run Test Suite with Coverage Threshold
         run: >-
-          npx tsx --test --test-concurrency=4 --experimental-test-coverage
+          npx tsx --test --test-concurrency=1 --experimental-test-coverage
           --test-coverage-lines=40 --test-coverage-exclude="tests/**"
 
       - name: Verify Live PostgreSQL Guardrail E2E
