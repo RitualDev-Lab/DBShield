@@ -30,6 +30,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify Canonical Release Metadata
+        run: pnpm run verify:release
+
       - name: Build DBShield
         run: pnpm run build
 
@@ -74,6 +77,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Verify Canonical Release Metadata
+        run: pnpm run verify:release
 
       - name: Build DBShield
         run: pnpm run build

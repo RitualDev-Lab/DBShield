@@ -34,7 +34,8 @@
     "start": "node dist/cli.js",
     "test": "tsx --test",
     "benchmark": "python benchmarks/proxy_overhead_benchmark.py",
-    "verify:pack": "npm run build && npm test && npm pack --dry-run",
+    "verify:release": "node scripts/verify-release-metadata.mjs",
+    "verify:pack": "npm run verify:release && npm run build && npm test && npm pack --dry-run",
     "lint": "biome check .",
     "format": "biome format --write .",
     "check": "biome check ."
