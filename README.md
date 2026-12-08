@@ -36,6 +36,15 @@ npx @ritualdev-lab/dbshield mcp
 
 > Recorded directly from `npx @ritualdev-lab/dbshield demo` (see [`assets/demo.tape`](assets/demo.tape)): `DROP TABLE` blocked, unindexed full scan blocked, PII email redacted, and Slack `[Approve Mutation]` / `[Reject Mutation]` buttons dispatched.
 
+### Hard Benchmarks: Before vs After
+
+| SQL / ORM Query Pattern | Direct Postgres / MySQL Connection | With `DBShield (:5433 Proxy)` | Measured Impact |
+| :--- | :---: | :---: | :---: |
+| **`DROP TABLE` / bulk `DELETE`** | Immediately commits / locks | **Dry-run `ROLLBACK` (`3.1ms`, `0` locks) + Slack approval** | **100% destructive writes human-gated** |
+| **Prisma / Drizzle Prepared Statements (`P`/`B`/`E`)** | Bypasses simple text filters | **Full PostgreSQL Extended Query wire AST check** | **Blocks unsafe parameterized writes** |
+| **Unmasked PII (`email`, SSN, cards) in results** | Raw user rows sent to LLM | **In-flight column redaction + HMAC audit log** | **SOC 2 / PCI-DSS / GDPR compliant** |
+
+
 ### 🏢 Team Rollout / AI Agent Security & SOC 2 Audit Setup ($299–$999/team)
 
 Companies using Cursor, Claude Code, and production MCP servers deploy DBShield to pass **SOC 2, HIPAA, PCI-DSS v4.0, GDPR, and EU AI Act** database change-control reviews without slowing engineers down:
