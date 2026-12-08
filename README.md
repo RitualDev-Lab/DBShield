@@ -34,22 +34,22 @@ npx @ritualdev-lab/dbshield mcp
   <img src="assets/demo.gif" alt="DBShield Live Terminal & Cursor Demo" width="820" />
 </p>
 
-> Recorded directly from `npx @ritualdev-lab/dbshield demo` (see [`assets/demo.tape`](assets/demo.tape)): `DROP TABLE` blocked, unindexed full scan blocked, PII email redacted, and Slack `[Approve Mutation]` / `[Reject Mutation]` buttons dispatched.
+> Example demo output from `npx @ritualdev-lab/dbshield demo` (see [`assets/demo.tape`](assets/demo.tape)): `DROP TABLE` blocked, unindexed full scan flagged, PII email redacted, and Slack `[Approve Mutation]` / `[Reject Mutation]` card rendered. Run local overhead benchmarks with `npm run benchmark` (`python benchmarks/proxy_overhead_benchmark.py`).
 
-### Hard Benchmarks: Before vs After
+### Benchmarks & Guardrail Behavior (Before vs After)
 
-| SQL / ORM Query Pattern | Direct Postgres / MySQL Connection | With `DBShield (:5433 Proxy)` | Measured Impact |
-| :--- | :---: | :---: | :---: |
-| **`DROP TABLE` / bulk `DELETE`** | Immediately commits / locks | **Dry-run `ROLLBACK` (`3.1ms`, `0` locks) + Slack approval** | **100% destructive writes human-gated** |
-| **Prisma / Drizzle Prepared Statements (`P`/`B`/`E`)** | Bypasses simple text filters | **Full PostgreSQL Extended Query wire AST check** | **Blocks unsafe parameterized writes** |
-| **Unmasked PII (`email`, SSN, cards) in results** | Raw user rows sent to LLM | **In-flight column redaction + HMAC audit log** | **SOC 2 / PCI-DSS / GDPR compliant** |
+| SQL / ORM Query Pattern | Direct Postgres / MySQL Connection | With `DBShield (:5433 Proxy)` | Guardrail & Benchmark Basis |
+| :--- | :---: | :---: | :--- |
+| **`DROP TABLE` / bulk `DELETE`** | Immediately commits / locks | **Dry-run `ROLLBACK` (demo `3.1ms`, `0` locks) + ChatOps approval** | **Human-gated destructive DDL/DML under `STRICT` tier** |
+| **Prisma / Drizzle Prepared Statements (`P`/`B`/`E`)** | Bypasses simple text filters | **PostgreSQL Extended Query wire AST check** | **Inspects parameterized `Parse`/`Bind`/`Execute` frames** |
+| **Unmasked PII (`email`, SSN, cards) in results** | Raw user rows sent to LLM | **In-flight column redaction + HMAC audit log** | **Pattern/Luhn masking (`npm test` verified)** |
 
 
-### 🏢 Team Rollout / AI Agent Security & SOC 2 Audit Setup ($299–$999/team)
+### 🏢 Team Rollout & Technical Audit Evidence Setup ($299–$999/team)
 
-Companies using Cursor, Claude Code, and production MCP servers deploy DBShield to pass **SOC 2, HIPAA, PCI-DSS v4.0, GDPR, and EU AI Act** database change-control reviews without slowing engineers down:
+Teams using Cursor, Claude Code, and MCP servers deploy DBShield to support database change-control evidence mapped to **SOC 2, HIPAA, PCI-DSS v4.0, GDPR, and EU AI Act** technical controls (DBShield supports technical controls and is not a standalone audit certification):
 
-- **Turnkey Team Setup ($299–$999/team):** Production Postgres/MySQL wire-proxy deployment, Slack `#db-approvals` / MS Teams Two-Man Rule setup, HMAC-signed append-only ledger, and auditor-ready **SOC 2 / PCI-DSS / HIPAA / GDPR / EU AI Act compliance PDF bundles**.
+- **Turnkey Team Setup ($299–$999/team):** Production Postgres/MySQL wire-proxy deployment, Slack `#db-approvals` / MS Teams Two-Man Rule setup, HMAC-signed append-only ledger, and technical control mapping exports.
 - 👉 [**Book Team Rollout / SOC 2 Audit Setup (`security@ritualdev.in`)**](mailto:security@ritualdev.in?subject=DBShield%20Team%20Rollout%20%26%20SOC%202%20Audit%20Setup) &nbsp;·&nbsp; [**Enterprise Pricing & Architecture**](https://ritualdev.in/dbshield/enterprise) &nbsp;·&nbsp; [**AgentShield Security Suite**](https://agentshield.ritualdev.in/#pricing)
 
 ### Why simple regex SQL proxies fail
@@ -58,7 +58,7 @@ Companies using Cursor, Claude Code, and production MCP servers deploy DBShield 
 - **Holding `BEGIN ...` locks kills production**: Waiting for a Slack click inside an open transaction locks tables. DBShield computes a pre-image state checksum (`<5ms`), immediately executes `ROLLBACK` to free the pool, and re-verifies zero state drift on a fresh connection when approved.
 - **Replay attacks on ChatOps webhooks**: Every Slack / MS Teams approval token is bound to `HMAC-SHA256(secret, normalized_sql_ast | db_id | expires_at | single_use_nonce)` with 10-minute TTL and `403 Token Already Consumed` on replay.
 
-[Full Guide](GUIDE.md) · [Threat Model](THREAT_MODEL.md) · [Docs](docs/) · [GitHub Issues & Good First Issues](https://github.com/RitualDev-Lab/DBShield/issues)
+[Full Guide](GUIDE.md) · [Threat Model](THREAT_MODEL.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [Docs](docs/) · [GitHub Issues](https://github.com/RitualDev-Lab/DBShield/issues)
 
 ---
 
@@ -193,9 +193,9 @@ Point your agent or ORM (`Prisma`, `Drizzle`, `TypeORM`, `psql`) at DBShield (`n
 - 🧪 **Dry-Run Auto-Rollback Sandboxing & Intent vs. Effect Gap Engine**: Executes writes in an isolated transaction envelope (`BEGIN TRANSACTION READ ONLY; ... ROLLBACK;`). Calculates the exact difference between the agent's stated intent and actual row/column impact before anything touches production.
 - 📁 **SQLite OS Page-Level VFS Shim (`SqliteVfsShim`)**: Intercepts OS disk page read/write operations (4096-byte pages), blocking agents from altering `.sqlite` or `.db` files via direct filesystem access outside the DBShield wire proxy (`UNAUTHORIZED_DIRECT_FS_WRITE`).
 - 🔄 **Multi-Replica Raft Consensus & Monotonic Fencing Tokens**: Distributed state machine coordinator (`RaftConsensusCoordinator`) synchronizing transaction isolation leases and two-phase commit votes across clustered proxies to eliminate split-brain mutations.
-- 🔏 **Append-Only HMAC-SHA256 Audit Ledger (`HmacAuditLedger`)**: Meets **PCI-DSS v4.0 Requirement 10** and **SOC 2 CC6.8**. Implements strictly contiguous monotonic sequence numbers, query payload hashing, and Merkle tree root calculation for tamper-evident compliance exports.
+- 🔏 **Append-Only HMAC-SHA256 Audit Ledger (`HmacAuditLedger`)**: Designed to support audit-log integrity controls mapped to **PCI-DSS v4.0 Requirement 10** and **SOC 2 CC6.8**. Implements contiguous monotonic sequence numbers, query payload hashing, and Merkle tree root calculation for audit exports.
 - 🔍 **SQL AST Lexical Normalizer**: Neutralizes zero-width unicode smuggling, comment-evasion tricks (e.g. `SEL/**/ECT`), multi-statement injection, and unconstrained deletes.
-- 🔒 **Dynamic Zero-Leak PII Masking**: Automatically detects sensitive fields (passwords, emails, phone numbers, tokens) and masks them before streaming back to LLM context.
+- 🔒 **In-Flight Pattern-Based PII Masking**: Detects common sensitive fields (passwords, emails, phone numbers, Luhn-validated cards, tokens) and masks them before returning rows to LLM context.
 - 🎭 **Virtual Schema Masking & Column-Level RBAC**: Hides sensitive internal tables (`credentials`, `internal_audit`, `admin_*`) from `information_schema` / catalog introspection and masks restricted columns from agent context.
 - ⚡ **Missing Index & Query Plan Regressive Advisor**: Detects full-table sequential scans on unindexed tables and automatically synthesizes optimal `CREATE INDEX [CONCURRENTLY]` DDL statements with cost regression alerting.
 - 📺 **Real-time Live Query Approval Feed**: Zero-dependency web dashboard (`:3100`) streaming live agent queries, risk scores, and PII redactions, featuring 1-click **"Approve / Reject"** buttons for sensitive mutations.
@@ -305,14 +305,14 @@ Open `http://localhost:3100` to inspect live agent queries, risk scores, PII red
 
 ---
 
-## 🛡️ Matrix of Supported SQL & Enforced Guarantees
+## 🛡️ Matrix of Supported SQL & Enforced Controls
 
-DBShield enforces rigorous runtime guarantees across the SQL lifecycle. Guarantees are verified transactionally, ensuring mutations never exceed approved scope even if database state drifts:
+DBShield enforces transactional runtime controls across the SQL lifecycle, ensuring mutations remain within approved scope even if database state drifts:
 
 | SQL Operation | Classification Mechanism | Static AST Guardrail | Execution Boundary & Rollback | Data Masking & Privacy |
 |---|---|---|---|---|
-| **SELECT** | Prepared-statement column reflection (`stmt.columns()`) | Detects missing `LIMIT` in STRICT tier; warns if limit exceeds server cap | Streaming iterator (`stmt.iterate()`) caps memory; truncates at `maxRowsPerRead` | Zero-leak dynamic PII masking on result rows |
-| **WITH ... (CTE)** | Prepared-statement column reflection & recursive AST analysis | Recursively extracts underlying mutated tables & verifies read safety | Streaming iterator (`stmt.iterate()`) with hard read ceiling | Zero-leak dynamic PII masking on result rows |
+| **SELECT** | Prepared-statement column reflection (`stmt.columns()`) | Detects missing `LIMIT` in STRICT tier; warns if limit exceeds server cap | Streaming iterator (`stmt.iterate()`) caps memory; truncates at `maxRowsPerRead` | Pattern-based PII masking on result rows |
+| **WITH ... (CTE)** | Prepared-statement column reflection & recursive AST analysis | Recursively extracts underlying mutated tables & verifies read safety | Streaming iterator (`stmt.iterate()`) with hard read ceiling | Pattern-based PII masking on result rows |
 | **UPDATE (Targeted)** | AST evaluation & tautology checker (`evaluateWhereClause`) | Blocks unconstrained updates, `WHERE 1=1`, `WHERE true`, tautological `OR` | Atomic transaction; rolls back if affected rows exceed `maxMutationRows` | Literal masking in logs & database errors |
 | **DELETE (Targeted)** | AST evaluation & tautology checker (`evaluateWhereClause`) | Blocks unconstrained deletes, `WHERE 1=1`, tautological `OR` | Atomic transaction; rolls back if affected rows exceed `maxMutationRows` | Literal masking in logs & database errors |
 | **INSERT** | AST evaluation & dialect parser | Pre-flight dry run simulation required under STRICT tier | Atomic transaction; rolls back if inserted rows exceed `maxMutationRows` | Redacts sensitive literals in `(cols) VALUES (vals)` |
@@ -320,7 +320,7 @@ DBShield enforces rigorous runtime guarantees across the SQL lifecycle. Guarante
 | **ALTER TABLE DROP COLUMN** | AST expression visitor (`expr.action`) | **BLOCKED**: Intercepted before database touch to prevent schema data loss | Direct execution blocked | Audit log records blocked attempt |
 | **EXPLAIN / PRAGMA** | Prepared-statement column reflection | Safe read-only inspection | Read capped at `maxRowsPerRead` | Sanitized output |
 
-### Enforced Guarantees Breakdown
+### Enforced Controls Breakdown
 
 1. **Parameter-Bound Commit Invariance (B1)**:
    - Commit authorization tokens are cryptographically signed (HMAC-SHA256) binding the exact normalized SQL query text, typed parameters (`params`), database identity (`storagePath`), safety tier, and simulated affected row count.
@@ -373,7 +373,7 @@ For production and shared environments, DBShield should be paired with database-
   ```
 
 ### 3. Policy Enforcement vs Human Approval
-- **Deterministic Policy Enforcement**: DBShield's dry-run authorization token guarantees that a query adheres to automated safety policies (blast radius thresholds, tautology checks, parameter binding).
+- **Deterministic Policy Enforcement**: DBShield's dry-run authorization token cryptographically attests that a query passed automated safety checks (blast radius thresholds, tautology checks, parameter binding) at dry-run time.
 - **Human Approval Hand-Off**: In sensitive production workflows, `db_dry_run` outputs can be piped to an external human-in-the-loop review system (Slack, Teams, or ticketing webhook) before the token is submitted to `db_commit`.
 
 ---
@@ -435,18 +435,29 @@ helm install dbshield ./charts/dbshield \
 
 ---
 
-## 🏛️ Enterprise Compliance & SLA Guarantees
+## 🛡️ Threat Model, Platform Scope & Governance
 
-DBShield provides deterministic, zero-data-custody database protection backed by enterprise contractual assurances:
+### Threat Model & Boundaries Summary
+- **Inspected Inputs**: SQL queries routed through MCP tools or DBShield's PostgreSQL/MySQL wire proxy, schema introspection queries, SQL migration files (`dbshield audit`), and query result cells / error strings.
+- **Local vs. Egress**: AST validation, dry-run rollbacks, virtual schema filtering, and PII redaction run locally or in your VPC with zero built-in vendor telemetry. Network calls occur only to configured upstream databases (`DBSHIELD_DB_URL`) and opt-in ChatOps (Slack/Teams) or OTLP/SIEM endpoints.
+- **Retention**: Masked audit logs are persisted to the append-only HMAC ledger and bounded memory ring buffer; dry-run transactions always issue `ROLLBACK` without committing mutations.
+- **Out of Scope**: Direct database/file connections that bypass the proxy, MCP gateway, or `SqliteVfsShim`; compromised host kernels; and organizational SOC 2/HIPAA/PCI audit processes. Full details in [SECURITY.md](./SECURITY.md) and [THREAT_MODEL.md](./THREAT_MODEL.md).
 
-* **Formal Enterprise Service Level Agreement**: [ENTERPRISE_SLA.md](./ENTERPRISE_SLA.md)  
-  Guaranteed response times: **< 1 hour** for P1 critical outages (24/7/365 coverage), **< 4 hours** for P2 high severity, **99.95%** availability SLA.
-* **SOC 2 Type II & ISO/IEC 27001:2022 Readiness Matrix**: [SOC2_ISO27001_COMPLIANCE.md](./SOC2_ISO27001_COMPLIANCE.md)  
-  Comprehensive AICPA Trust Services Criteria (CC1–CC9, A1, C1, PI1, P1–P8) and ISO 27001 Annex A mapping for enterprise procurement audits.
-* **Autonomous AI Coding Agent Skill Definition**: [SKILL.md](./SKILL.md)  
-  Standardized instructions and tool-calling directives for Antigravity, Cursor, Windsurf, and Claude Code.
-* **GitHub Action CI/CD Migration Gate**: [action.yml](./action.yml)  
-  Pre-merge migration validation and unindexed cascade lock detection (`uses: RitualDev-Lab/DBShield@v0.2.0`).
+### Runtime, Install Modes & Registry Parity
+- **Supported Runtimes**: Node.js `>= 20.0.0` (TypeScript/MCP/CLI package `@ritualdev-lab/dbshield`); Python `>= 3.9` (PyPI package [`dbshield-defense`](https://pypi.org/project/dbshield-defense/)).
+- **Install Modes**:
+  - One-shot CLI / MCP: `npx @ritualdev-lab/dbshield mcp`
+  - Global CLI: `npm install -g @ritualdev-lab/dbshield` (`dbshield` / `dbs`)
+  - Node.js / TS Library: `npm install @ritualdev-lab/dbshield`
+  - Python SDK: `pip install dbshield-defense` (`sdks/python/`)
+- **OS & Driver Limitations**: PostgreSQL wire proxy (`pg` / TCP Extended Query), MySQL text/wire proxy, and SQLite via Node adapter; `SqliteVfsShim` intercepts filesystem operations only for callers routed through the shim (it is not an OS kernel filesystem driver).
+
+### Governance & Technical Control Mappings
+
+* **Enterprise Support Targets**: [ENTERPRISE_SLA.md](./ENTERPRISE_SLA.md) — Target response windows (`< 1 hour` P1, `< 4 hours` P2, `99.95%` availability target; contractual SLAs apply only under signed Enterprise agreements).
+* **Technical Control Mapping Matrix**: [SOC2_ISO27001_COMPLIANCE.md](./SOC2_ISO27001_COMPLIANCE.md) — Maps DBShield technical controls to AICPA Trust Services Criteria and ISO/IEC 27001:2022 Annex A controls (technical control support only; does not establish organizational certification).
+* **Release History & Policy**: [CHANGELOG.md](./CHANGELOG.md) · [SECURITY.md](./SECURITY.md) · [THREAT_MODEL.md](./THREAT_MODEL.md)
+* **Autonomous AI Coding Agent Skill**: [SKILL.md](./SKILL.md) · **CI/CD Migration Action**: [action.yml](./action.yml)
 
 ### Enterprise Contact & Incident Triage
 * **Security & SOC 2 Packages**: `security@ritualdev.in`
@@ -460,7 +471,7 @@ DBShield provides deterministic, zero-data-custody database protection backed by
 
 ## 💖 Sponsor & Support via Dodo Payments
 
-DBShield is 100% open-source and MIT-licensed. Your sponsorship directly finances our multi-database regression testing infrastructure (PostgreSQL, MySQL, SQLite, MongoDB), automated benchmark CI runners, and high-availability MCP registry telemetry.
+DBShield is open-source under the MIT License. Your sponsorship directly finances our multi-database regression testing infrastructure (PostgreSQL, MySQL, SQLite, MongoDB), automated benchmark CI runners, and MCP registry telemetry.
 
 <div align="center">
 

@@ -9,11 +9,11 @@
 
 ---
 
-## 1. Supported Versions & SLA Guarantees
+## 1. Supported Versions & Target Response Windows
 
-RitualDev Lab provides active security patching and vulnerability mitigation for the following operational software branches:
+RitualDev Lab provides best-effort security patching and vulnerability mitigation for the following operational software branches:
 
-| Project / Repository | Supported Versions | Security Support Status | Patch Turnaround SLA |
+| Project / Repository | Supported Versions | Security Support Status | Target Patch Turnaround |
 | :--- | :--- | :---: | :---: |
 | **AgentShield** (`@ritualdev-lab/agentshield`) | `v0.2.x`, `main` | ✅ Active (24/7/365) | **< 24 Hours** (Critical) |
 | **DBShield** (`@ritualdev-lab/dbshield`) | `v0.2.x`, `main` | ✅ Active (24/7/365) | **< 24 Hours** (Critical) |
@@ -40,15 +40,32 @@ If you discover a security vulnerability, zero-day evasion, or sensitive data le
 
 ---
 
-## 3. Statutory Compliance & Data Protection
+## 3. Data Handling & Regulatory Alignment
 
-RitualDev operates under strict **Zero-Data-Retention** and **Local-First** principles:
-- **Indian Digital Personal Data Protection Act, 2023 (DPDP Act)**: Zero lines of customer code, API tokens, or prompts are transmitted or stored by RitualDev systems.
-- **European Union General Data Protection Regulation (GDPR)**: Execution occurs 100% locally on developer machines or inside customer VPC runners; zero cross-border personal data transfers occur under Chapter V.
-- **NIST SP 800-218 & US Executive Order 14028**: All releases include automated CycloneDX / SPDX Software Bill of Materials (SBOMs) with cryptographic SLSA Level 3 provenance.
+DBShield is designed around local-first execution and minimal data persistence:
+- **Local / Customer-VPC Execution**: Core SQL AST validation, wire proxy inspection, and PII masking execute locally or inside your configured infrastructure without transmitting code or queries to RitualDev servers.
+- **Compliance Frameworks (DPDP 2023 / GDPR / SOC 2 / PCI-DSS)**: DBShield provides technical safeguards (tamper-evident HMAC audit logs, blast-radius dry-run limits, and PII redaction) designed to support organizational compliance programs; using DBShield alone does not confer legal or audit certification.
+- **NIST SP 800-218 & US Executive Order 14028**: Release tags generate CycloneDX / SPDX Software Bill of Materials (SBOMs) with SHA-256 checksums and SLSA provenance attestations.
 
 ---
 
-## 4. Bounty & Hall of Fame Acknowledgments
+## 4. Threat Model & Boundaries
+
+See [`THREAT_MODEL.md`](./THREAT_MODEL.md) for the full architecture diagram and formal invariants. In summary:
+
+- **What Inputs Are Inspected**: SQL queries submitted over MCP tools or PostgreSQL/MySQL wire protocols (including Simple Query `'Q'`, Extended Query `Parse`/`Bind`/`Execute` frames, and CTEs), `information_schema`/`pg_catalog` introspection queries, SQL migration files (`dbshield audit`), and tabular result rows/database error strings matched against built-in PII/secret recognizers.
+- **What Stays Local vs. Leaves the Machine**: SQL parsing, AST evaluation, transaction dry-runs, virtual schema filtering, and row redaction execute strictly locally on the host or inside your VPC proxy with **no built-in vendor telemetry**. Network egress occurs only to:
+  1. Your configured upstream database (`DBSHIELD_DB_URL` / Postgres / MySQL / Redis).
+  2. Optional integrations you explicitly configure: Slack / Microsoft Teams ChatOps approval webhooks, OTLP/SIEM/DevPulse telemetry exporters, or KMS providers.
+- **What Is Retained**: Masked SQL audit log entries (append-only HMAC-SHA256 ledger on disk and bounded in-memory ring buffer), ephemeral dry-run transaction state (immediately `ROLLBACK`ed before approval), and single-use HMAC commit tokens (in memory or configured shared state store).
+- **Out-of-Scope Threats**:
+  - Direct SQL connections or filesystem writes that bypass the `:5433` proxy, MCP gateway, or `SqliteVfsShim` wrapper.
+  - Compromised host OS, kernel rootkits, or privileged DBAs acting out-of-band.
+  - Proprietary or unparseable SQL extensions outside `node-sql-parser` grammar when configured in permissive mode.
+  - Organizational, administrative, and physical controls required for full SOC 2, HIPAA, PCI-DSS, or GDPR certification.
+
+---
+
+## 5. Bounty & Hall of Fame Acknowledgments
 
 Valid, responsible security vulnerability disclosures are publicly recognized on our [Security Hall of Fame](https://ritualdev.in/advisories) and eligible for discretionary bounties based on CVSS 3.1 severity impact.
