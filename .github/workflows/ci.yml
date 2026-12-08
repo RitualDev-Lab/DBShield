@@ -49,6 +49,9 @@ jobs:
       - name: Verify Code Quality & Style
         run: pnpm run check
 
+      - name: Verify Canonical Release Metadata
+        run: pnpm run verify:release
+
       - name: Build TypeScript
         run: pnpm run build
 
