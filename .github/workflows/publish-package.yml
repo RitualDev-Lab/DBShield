@@ -39,10 +39,12 @@ jobs:
       - name: Run Tests
         run: pnpm test
 
-      - name: Pack Release Tarball
+      - name: Pack & Verify Release Tarball
         run: |
-          mkdir -p release-artifacts
+          mkdir -p release-artifacts /tmp/dbshield-gpr-verify
           pnpm pack --pack-destination release-artifacts
+          npm install --prefix /tmp/dbshield-gpr-verify ./release-artifacts/*.tgz --ignore-scripts --no-audit --no-fund
+          /tmp/dbshield-gpr-verify/node_modules/.bin/dbshield --help >/dev/null
 
       - name: Publish to GitHub Packages
         run: |
@@ -87,10 +89,13 @@ jobs:
       - name: Run Test Suite
         run: pnpm test
 
-      - name: Pack Release Tarball
+      - name: Pack & Verify Release Tarball
         run: |
-          mkdir -p release-artifacts
+          mkdir -p release-artifacts /tmp/dbshield-npm-verify
           pnpm pack --pack-destination release-artifacts
+          npm install --prefix /tmp/dbshield-npm-verify ./release-artifacts/*.tgz --ignore-scripts --no-audit --no-fund
+          /tmp/dbshield-npm-verify/node_modules/.bin/dbshield --help >/dev/null
+          node --input-type=module -e 'import("/tmp/dbshield-npm-verify/node_modules/@ritualdev-lab/dbshield/dist/index.js").then((m) => { if (!m) throw new Error("Empty export"); })'
 
       - name: Generate SLSA Build Provenance Attestation
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
