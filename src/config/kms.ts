@@ -105,12 +105,13 @@ export class KmsEnvelopeCipher {
         `KMS provider '${provider}' requires either an endpoint or DBSHIELD_KMS_MASTER_KEY / masterWrapSecret.`,
       );
     }
-    const kek = crypto.createHash("sha256").update(`${wrapSecret}:${this.keyVersion}`).digest();
+    const salt = crypto.randomBytes(16);
+    const kek = crypto.scryptSync(wrapSecret, salt, 32, { N: 16384, r: 8, p: 1 });
     const iv = crypto.randomBytes(12);
     const c = crypto.createCipheriv("aes-256-gcm", kek, iv);
     const enc = Buffer.concat([c.update(dek), c.final()]);
     const tag = c.getAuthTag();
-    return `${this.keyVersion}:${iv.toString("base64")}:${tag.toString("base64")}:${enc.toString("base64")}`;
+    return `${this.keyVersion}:scrypt:${salt.toString("base64")}:${iv.toString("base64")}:${tag.toString("base64")}:${enc.toString("base64")}`;
   }
 
   private async unwrapDek(wrappedDek: string, envelopeVersion: string): Promise<Buffer> {
@@ -172,11 +173,22 @@ export class KmsEnvelopeCipher {
     if (!wrapSecret) {
       throw new Error("Missing masterWrapSecret / DBSHIELD_KMS_MASTER_KEY for envelope unwrap");
     }
-    const [ver, ivB64, tagB64, encB64] = wrappedDek.split(":");
-    const kek = crypto
-      .createHash("sha256")
-      .update(`${wrapSecret}:${ver || envelopeVersion}`)
-      .digest();
+    const parts = wrappedDek.split(":");
+    let ver: string;
+    let salt: Buffer | string;
+    let ivB64: string;
+    let tagB64: string;
+    let encB64: string;
+    if (parts.length === 6 && parts[1] === "scrypt") {
+      [ver, , , ivB64, tagB64, encB64] = parts;
+      salt = Buffer.from(parts[2], "base64");
+    } else if (parts.length === 4) {
+      [ver, ivB64, tagB64, encB64] = parts;
+      salt = `dbshield-kms:${ver || envelopeVersion}`;
+    } else {
+      throw new Error("Malformed local wrapped DEK format");
+    }
+    const kek = crypto.scryptSync(wrapSecret, salt, 32, { N: 16384, r: 8, p: 1 });
     const d = crypto.createDecipheriv("aes-256-gcm", kek, Buffer.from(ivB64, "base64"));
     d.setAuthTag(Buffer.from(tagB64, "base64"));
     return Buffer.concat([d.update(Buffer.from(encB64, "base64")), d.final()]);

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { AuditLogger, HmacAuditLedger, SiemTelemetryStreamer } from "../src/audit/index.js";
+import { SsoAuthenticator } from "../src/auth/sso.js";
 import { KmsEnvelopeCipher } from "../src/config/kms.js";
 import { MetricsServer } from "../src/metrics/server.js";
 import { HighConcurrencyConnectionPool } from "../src/proxy/connection-pool.js";
@@ -235,6 +236,42 @@ describe("Phase 4 (DBShield): Checkpointed Audit, SIEM WAL/WORM, KMS, OTel & Wir
     } finally {
       await new Promise<void>((res) => kmsServer.close(() => res()));
     }
+  });
+
+  it("KmsEnvelopeCipher wraps/unwraps local DEKs with scrypt and rejects wrong secret", async () => {
+    const cipher = new KmsEnvelopeCipher({
+      provider: "vault",
+      keyId: "local-dev-key",
+      masterWrapSecret: "super-strong-master-wrap-secret-2026",
+    });
+    const env = await cipher.encryptEnvelope("db-secret-payload", "tenant:local");
+    assert.ok(env.wrappedDek.includes(":scrypt:"));
+    const plain = await cipher.decryptEnvelope(env);
+    assert.equal(plain.toString("utf8"), "db-secret-payload");
+
+    const wrongCipher = new KmsEnvelopeCipher({
+      provider: "vault",
+      keyId: "local-dev-key",
+      masterWrapSecret: "wrong-master-wrap-secret",
+    });
+    await assert.rejects(() => wrongCipher.decryptEnvelope(env));
+  });
+
+  it("SsoAuthenticator handles large malformed SAML XML linearly without regex ReDoS", async () => {
+    const sso = new SsoAuthenticator({
+      enabled: true,
+      provider: "saml",
+      samlCertPem: "-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----",
+    });
+    const padding = "A".repeat(100_000);
+    const malformedXml = `<samlp:Response><saml:Assertion><saml:Attribute Name="roles"${padding}><saml:AttributeValue>${padding}</saml:Attribute>`;
+    const start = Date.now();
+    const res = await sso.handleCallback({
+      samlResponse: Buffer.from(malformedXml, "utf8").toString("base64"),
+    });
+    const elapsed = Date.now() - start;
+    assert.equal(res.success, false);
+    assert.ok(elapsed < 500, `Expected linear XML parsing (<500ms), took ${elapsed}ms`);
   });
 
   it("MetricsServer emits correlation IDs, traceparent headers, and dependency-aware /readyz status", async () => {

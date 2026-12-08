@@ -61,7 +61,119 @@ function normalizeXmlForC14n(xml: string): string {
 }
 
 function stripEnvelopedSignature(xml: string): string {
-  return xml.replace(/<(?:[\w-]+:)?Signature\b[^>]*>[\s\S]*?<\/(?:[\w-]+:)?Signature>/i, "");
+  const sig = findXmlElements(xml, "Signature")[0];
+  if (!sig) return xml;
+  return xml.slice(0, sig.start) + xml.slice(sig.end);
+}
+
+interface ParsedXmlElement {
+  full: string;
+  attrs: string;
+  inner: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Linear-time XML element scanner supporting optional namespace prefixes (`ds:`, `saml:`, etc.).
+ * Avoids polynomial backtracking on malformed or adversarial XML inputs.
+ */
+function findXmlElements(xml: string, localTagName: string): ParsedXmlElement[] {
+  const results: ParsedXmlElement[] = [];
+  const targetLower = localTagName.toLowerCase();
+  const len = xml.length;
+  let i = 0;
+
+  while (i < len) {
+    const openIdx = xml.indexOf("<", i);
+    if (openIdx === -1) break;
+    if (xml.startsWith("<!--", openIdx)) {
+      const endComment = xml.indexOf("-->", openIdx + 4);
+      i = endComment === -1 ? len : endComment + 3;
+      continue;
+    }
+    if (
+      openIdx + 1 < len &&
+      (xml[openIdx + 1] === "/" || xml[openIdx + 1] === "?" || xml[openIdx + 1] === "!")
+    ) {
+      const gt = xml.indexOf(">", openIdx + 2);
+      i = gt === -1 ? len : gt + 1;
+      continue;
+    }
+
+    let nameEnd = openIdx + 1;
+    while (nameEnd < len && /[\w:.-]/.test(xml[nameEnd])) nameEnd++;
+    const fullTag = xml.slice(openIdx + 1, nameEnd);
+    const colonIdx = fullTag.indexOf(":");
+    const localName = (colonIdx === -1 ? fullTag : fullTag.slice(colonIdx + 1)).toLowerCase();
+
+    const gtIdx = xml.indexOf(">", nameEnd);
+    if (gtIdx === -1) break;
+
+    if (localName !== targetLower || (nameEnd < gtIdx && !/[\s/>]/.test(xml[nameEnd]))) {
+      i = gtIdx + 1;
+      continue;
+    }
+
+    const attrs = xml.slice(nameEnd, gtIdx).replace(/\/$/, "");
+    if (xml[gtIdx - 1] === "/") {
+      results.push({
+        full: xml.slice(openIdx, gtIdx + 1),
+        attrs,
+        inner: "",
+        start: openIdx,
+        end: gtIdx + 1,
+      });
+      i = gtIdx + 1;
+      continue;
+    }
+
+    let depth = 1;
+    let cursor = gtIdx + 1;
+    let closedEnd = -1;
+    while (cursor < len && depth > 0) {
+      const nextLt = xml.indexOf("<", cursor);
+      if (nextLt === -1) break;
+      const isClose = xml[nextLt + 1] === "/";
+      const tagStart = isClose ? nextLt + 2 : nextLt + 1;
+      let tEnd = tagStart;
+      while (tEnd < len && /[\w:.-]/.test(xml[tEnd])) tEnd++;
+      const tagToken = xml.slice(tagStart, tEnd);
+      const cIdx = tagToken.indexOf(":");
+      const lName = (cIdx === -1 ? tagToken : tagToken.slice(cIdx + 1)).toLowerCase();
+      const nextGt = xml.indexOf(">", tEnd);
+      if (nextGt === -1) break;
+      if (lName === targetLower && (tEnd === nextGt || /[\s/>]/.test(xml[tEnd]))) {
+        if (isClose) {
+          depth--;
+          if (depth === 0) {
+            closedEnd = nextGt + 1;
+            results.push({
+              full: xml.slice(openIdx, closedEnd),
+              attrs,
+              inner: xml.slice(gtIdx + 1, nextLt),
+              start: openIdx,
+              end: closedEnd,
+            });
+            break;
+          }
+        } else if (xml[nextGt - 1] !== "/") {
+          depth++;
+        }
+      }
+      cursor = nextGt + 1;
+    }
+    i = closedEnd !== -1 ? closedEnd : gtIdx + 1;
+  }
+
+  return results;
+}
+
+function readXmlAttr(attrs: string, attrName: string): string | undefined {
+  const escaped = attrName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(attrs);
+  if (!match) return undefined;
+  return match[1] ?? match[2] ?? "";
 }
 
 function findUniqueElementById(xml: string, id: string): string | null {
@@ -708,26 +820,22 @@ export class SsoAuthenticator {
       return { valid: false, error: "Invalid base64 SAMLResponse" };
     }
 
-    if (!xml || !/<(?:[\w-]+:)?(?:Response|Assertion)\b/i.test(xml)) {
+    if (!xml || xml.length > 512 * 1024 || !/<(?:[\w-]+:)?(?:Response|Assertion)\b/i.test(xml)) {
       return { valid: false, error: "Malformed SAMLResponse XML" };
     }
 
-    const sigMatch = xml.match(
-      /<(?:[\w-]+:)?Signature\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Signature>/i,
-    );
-    if (!sigMatch) {
+    const sigEl = findXmlElements(xml, "Signature")[0];
+    if (!sigEl) {
       return { valid: false, error: "SAMLResponse is missing required XML Signature" };
     }
-    const sigBlock = sigMatch[0];
+    const sigBlock = sigEl.full;
 
     // If an X509Certificate is embedded in KeyInfo, it must match configured samlCert
-    const embeddedCertMatch = sigBlock.match(
-      /<(?:[\w-]+:)?X509Certificate\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?X509Certificate>/i,
-    );
-    if (embeddedCertMatch) {
+    const embeddedCertEl = findXmlElements(sigBlock, "X509Certificate")[0];
+    if (embeddedCertEl) {
       try {
         const embeddedCert = new crypto.X509Certificate(
-          normalizePemCertificate(embeddedCertMatch[1]),
+          normalizePemCertificate(embeddedCertEl.inner),
         );
         if (
           embeddedCert.raw.length !== x509.raw.length ||
@@ -743,48 +851,40 @@ export class SsoAuthenticator {
       }
     }
 
-    const signedInfoMatch = sigBlock.match(
-      /<(?:[\w-]+:)?SignedInfo\b[^>]*>[\s\S]*?<\/(?:[\w-]+:)?SignedInfo>/i,
-    );
-    const sigValueMatch = sigBlock.match(
-      /<(?:[\w-]+:)?SignatureValue\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?SignatureValue>/i,
-    );
-    const sigMethodMatch = sigBlock.match(
-      /<(?:[\w-]+:)?SignatureMethod\b[^>]*Algorithm=["']([^"']+)["']/i,
-    );
-    const refMatch = sigBlock.match(
-      /<(?:[\w-]+:)?Reference\b[^>]*URI=["']([^"']*)["'][^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Reference>/i,
-    );
+    const signedInfoEl = findXmlElements(sigBlock, "SignedInfo")[0];
+    const sigValueEl = findXmlElements(sigBlock, "SignatureValue")[0];
+    const sigMethodEl = findXmlElements(sigBlock, "SignatureMethod")[0];
+    const refEl = findXmlElements(sigBlock, "Reference")[0];
+    const sigMethodAlg = sigMethodEl ? readXmlAttr(sigMethodEl.attrs, "Algorithm") : undefined;
+    const refUri = refEl ? readXmlAttr(refEl.attrs, "URI") : undefined;
 
-    if (!signedInfoMatch || !sigValueMatch || !sigMethodMatch || !refMatch) {
+    if (!signedInfoEl || !sigValueEl || !sigMethodAlg || !refEl || refUri === undefined) {
       return { valid: false, error: "Incomplete XML-DSig elements in SAMLResponse" };
     }
 
-    const signedInfoXml = signedInfoMatch[0];
-    const signatureBytes = Buffer.from(sigValueMatch[1].replace(/\s+/g, ""), "base64");
-    const sigAlg = mapXmlSigAlg(sigMethodMatch[1]);
+    const signedInfoXml = signedInfoEl.full;
+    const signatureBytes = Buffer.from(sigValueEl.inner.replace(/\s+/g, ""), "base64");
+    const sigAlg = mapXmlSigAlg(sigMethodAlg);
     if (!sigAlg) {
-      return { valid: false, error: `Unsupported SAML SignatureMethod: ${sigMethodMatch[1]}` };
+      return { valid: false, error: `Unsupported SAML SignatureMethod: ${sigMethodAlg}` };
     }
 
-    const refUri = refMatch[1];
-    const refBody = refMatch[2];
-    const digestMethodMatch = refBody.match(
-      /<(?:[\w-]+:)?DigestMethod\b[^>]*Algorithm=["']([^"']+)["']/i,
-    );
-    const digestValueMatch = refBody.match(
-      /<(?:[\w-]+:)?DigestValue\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?DigestValue>/i,
-    );
+    const refBody = refEl.inner;
+    const digestMethodEl = findXmlElements(refBody, "DigestMethod")[0];
+    const digestValueEl = findXmlElements(refBody, "DigestValue")[0];
+    const digestMethodAlg = digestMethodEl
+      ? readXmlAttr(digestMethodEl.attrs, "Algorithm")
+      : undefined;
 
-    if (!digestMethodMatch || !digestValueMatch) {
+    if (!digestMethodAlg || !digestValueEl) {
       return { valid: false, error: "Missing DigestMethod or DigestValue in SAML Reference" };
     }
 
-    const digestAlg = mapXmlDigestAlg(digestMethodMatch[1]);
+    const digestAlg = mapXmlDigestAlg(digestMethodAlg);
     if (!digestAlg) {
-      return { valid: false, error: `Unsupported SAML DigestMethod: ${digestMethodMatch[1]}` };
+      return { valid: false, error: `Unsupported SAML DigestMethod: ${digestMethodAlg}` };
     }
-    const expectedDigest = Buffer.from(digestValueMatch[1].replace(/\s+/g, ""), "base64");
+    const expectedDigest = Buffer.from(digestValueEl.inner.replace(/\s+/g, ""), "base64");
 
     // Verify SignatureValue over SignedInfo using configured certificate's public key
     const verifySig = (candidateXml: string): boolean => {
@@ -831,17 +931,14 @@ export class SsoAuthenticator {
     }
 
     // Extract Assertion strictly from the cryptographically verified signed target
-    const assertionMatch = signedTarget.match(
-      /<(?:[\w-]+:)?Assertion\b[^>]*>[\s\S]*?<\/(?:[\w-]+:)?Assertion>/i,
-    );
-    const verifiedAssertion = assertionMatch ? assertionMatch[0] : signedTarget;
+    const assertionEl = findXmlElements(signedTarget, "Assertion")[0];
+    const verifiedAssertion = assertionEl ? assertionEl.full : signedTarget;
 
     // Validate Assertion Conditions (NotBefore / NotOnOrAfter / Audience)
-    const condMatch = verifiedAssertion.match(/<(?:[\w-]+:)?Conditions\b([^>]*)>/i);
-    if (condMatch) {
-      const attrs = condMatch[1];
-      const notBefore = attrs.match(/\bNotBefore=["']([^"']+)["']/i)?.[1];
-      const notOnOrAfter = attrs.match(/\bNotOnOrAfter=["']([^"']+)["']/i)?.[1];
+    const condEl = findXmlElements(verifiedAssertion, "Conditions")[0];
+    if (condEl) {
+      const notBefore = readXmlAttr(condEl.attrs, "NotBefore");
+      const notOnOrAfter = readXmlAttr(condEl.attrs, "NotOnOrAfter");
       if (notBefore && Date.now() + 60_000 < Date.parse(notBefore)) {
         return { valid: false, error: "SAML Assertion is not yet valid (NotBefore)" };
       }
@@ -851,32 +948,31 @@ export class SsoAuthenticator {
     }
 
     if (this.config.clientId) {
-      const audienceMatch = verifiedAssertion.match(
-        /<(?:[\w-]+:)?Audience\b[^>]*>([^<]+)<\/(?:[\w-]+:)?Audience>/i,
-      );
-      if (audienceMatch && audienceMatch[1].trim() !== this.config.clientId) {
+      const audienceEl = findXmlElements(verifiedAssertion, "Audience")[0];
+      if (audienceEl && audienceEl.inner.trim() !== this.config.clientId) {
         return { valid: false, error: "SAML Assertion Audience mismatch" };
       }
     }
 
-    const nameIdMatch = verifiedAssertion.match(
-      /<(?:[\w-]+:)?NameID\b[^>]*>([^<]+)<\/(?:[\w-]+:)?NameID>/i,
-    );
-    const email = nameIdMatch?.[1]?.trim();
+    const nameIdEl = findXmlElements(verifiedAssertion, "NameID")[0];
+    const email = nameIdEl?.inner?.trim();
     if (!email) {
       return { valid: false, error: "Verified SAML Assertion missing NameID claim" };
     }
 
     const roles: string[] = [];
-    const roleAttrMatches = verifiedAssertion.matchAll(
-      /<(?:[\w-]+:)?Attribute\b[^>]*Name=["'](?:roles?|groups?)["'][^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Attribute>/gi,
-    );
-    for (const attr of roleAttrMatches) {
-      const valMatches = attr[1].matchAll(
-        /<(?:[\w-]+:)?AttributeValue\b[^>]*>([^<]+)<\/(?:[\w-]+:)?AttributeValue>/gi,
-      );
-      for (const vm of valMatches) {
-        const roleVal = vm[1].trim();
+    for (const attrEl of findXmlElements(verifiedAssertion, "Attribute")) {
+      const attrName = (readXmlAttr(attrEl.attrs, "Name") || "").toLowerCase();
+      if (
+        attrName !== "role" &&
+        attrName !== "roles" &&
+        attrName !== "group" &&
+        attrName !== "groups"
+      ) {
+        continue;
+      }
+      for (const valEl of findXmlElements(attrEl.inner, "AttributeValue")) {
+        const roleVal = valEl.inner.trim();
         if (roleVal) roles.push(roleVal);
       }
     }
