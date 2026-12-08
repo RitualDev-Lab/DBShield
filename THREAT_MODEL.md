@@ -102,5 +102,13 @@ DBShield intercepts database traffic at four distinct boundaries:
 
 1. **Deterministic AST Soundness**: If a SQL query cannot be parsed into a valid AST, or if the AST root contains prohibited destructive nodes without administrative bypass, DBShield rejects the query with exit code 1 / MCP error.
 2. **Transaction Rollback Non-Persistence**: Every dry-run execution MUST terminate with an explicit `ROLLBACK`. No simulated write touches persistent disk blocks.
-3. **Sub-Millisecond Wire Overhead**: The wire proxy latency overhead must not exceed $1.0\text{ ms}$ for typical queries, benchmarked at $< 0.42\text{ ms}$.
-4. **Zero-Telemetry Guarantee**: DBShield contains zero external telemetry, analytic beacons, or remote logging. All operations run 100% locally or inside the customer's VPC.
+3. **Low-Latency Wire Overhead**: Wire-proxy parsing overhead can be measured locally with `python benchmarks/proxy_overhead_benchmark.py` (reference runs on local loopback measure `< 0.5 ms` per query under test fixtures).
+4. **Local-First Telemetry Boundary**: DBShield sends zero outbound vendor telemetry by default. Network traffic leaves the host only to configured upstream databases (`DBSHIELD_DB_URL`) and explicitly configured ChatOps webhooks (Slack / MS Teams) or OTLP/SIEM exporters.
+
+---
+
+## 5. Out-of-Scope Threats & Operational Assumptions
+
+- **Out-of-Band Access**: Queries sent directly to upstream databases or direct filesystem mutations bypassing the DBShield proxy, MCP server, or `SqliteVfsShim` are outside DBShield's control plane.
+- **Host / Kernel Compromise**: A root attacker or compromised kernel on the proxy host can read in-memory HMAC secrets or bypass userland shims.
+- **Semantic Abuse Within Validated Schemas**: Syntactically valid `UPDATE`/`DELETE` mutations within allowed `maxMutationRows` and table policies require human review (via `STRICT` dry-run / ChatOps approval) rather than static syntax rejection alone.

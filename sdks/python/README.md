@@ -18,13 +18,17 @@
 
 ---
 
-## 📦 Installation
+## 📦 Installation & Supported Environments
 
 ```bash
 pip install dbshield-defense
 ```
 
-*(In Python code, import as standard `import dbshield` or `from dbshield import DBShieldGuard`)*
+- **Supported Python Versions**: Python `>= 3.9` (`py.typed` PEP 561 typed package).
+- **Platform Notes**: Pure-Python AST guard (`DBShieldGuard`), PII redactor, and framework adapters run across Linux, macOS, and Windows; database connectivity requires your chosen database driver (`sqlite3` stdlib or optional `sqlalchemy` / `langchain` / `crewai` / `llamaindex` extras).
+- **Canonical Source, Security & Changelog**: [GitHub Repository](https://github.com/RitualDev-Lab/DBShield/tree/main/sdks/python) · [Security Policy](https://github.com/RitualDev-Lab/DBShield/blob/main/SECURITY.md) · [Threat Model](https://github.com/RitualDev-Lab/DBShield/blob/main/THREAT_MODEL.md) · [Changelog](https://github.com/RitualDev-Lab/DBShield/blob/main/CHANGELOG.md)
+
+*(In Python code, import via `import dbshield` or `from dbshield import DBShieldGuard`)*
 
 ---
 
@@ -73,8 +77,8 @@ with engine.connect() as conn:
 
 ---
 
-### 3. Dynamic Zero-Leak PII Masking
-Redact SSNs, credit cards, emails, and API keys from tabular results before feeding into LLM context:
+### 3. In-Flight Pattern-Based PII Masking
+Redact recognized SSNs, Luhn-validated credit cards, emails, and secret tokens from tabular results before feeding into LLM context:
 
 ```python
 from dbshield.pii import PiiRedactor
@@ -135,8 +139,14 @@ export DBSHIELD_TIER=STRICT
 
 ---
 
-## 🏛️ Enterprise Compliance
-* 100% Air-Gapped and Local-First
-* Zero External Telemetry
-* India DPDP Act 2023 & EU GDPR Ready
-* Verifiable SOC 2 Type II Controls
+## 🛡️ Threat Model, Boundaries & Regulatory Alignment
+
+- **Inspected Inputs**: SQL strings validated by `DBShieldGuard` / `attach_dbshield` and tabular result rows passed through `PiiRedactor`.
+- **Local vs. Egress**: Validation and masking execute strictly in-process with zero built-in outbound telemetry. `DBShieldClient` only opens TCP/IPC sockets to your configured DBShield proxy/server endpoint.
+- **Retention**: In-memory evaluation results only unless your application logs `EvaluationResult` records or connects to an upstream DBShield daemon ledger.
+- **Out of Scope**: Queries bypassing `DBShieldGuard` / `attach_dbshield` wrappers, direct driver calls outside SQLAlchemy hooks, custom non-standard SQL dialects not parsed by the AST validator, and organizational SOC 2/DPDP/GDPR audits (the SDK provides technical controls to support compliance programs, not legal certification).
+
+See full documentation in [`SECURITY.md`](https://github.com/RitualDev-Lab/DBShield/blob/main/SECURITY.md) and [`THREAT_MODEL.md`](https://github.com/RitualDev-Lab/DBShield/blob/main/THREAT_MODEL.md).
+
+## 📄 License
+MIT © [RitualDev Lab](https://github.com/RitualDev-Lab/DBShield/blob/main/LICENSE)
