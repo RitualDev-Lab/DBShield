@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbshield-defense"
-version = "0.2.2"
+version = "0.2.3"
 description = "SQL AST firewall, destructive DDL blocker & PII masking proxy for AI coding agents in Python."
 readme = "README.md"
 requires-python = ">=3.9"

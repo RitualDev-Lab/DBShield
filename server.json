@@ -3,7 +3,7 @@
   "name": "io.github.RitualDev-Lab/dbshield",
   "title": "DBShield Database Guardrail & Sandboxing MCP Server",
   "description": "Safety-first Database Guardrail & Sandboxing MCP Server for AI Coding Agents",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "status": "active",
   "repository": {
     "url": "https://github.com/RitualDev-Lab/DBShield",
@@ -14,7 +14,7 @@
     {
       "registryType": "npm",
       "identifier": "@ritualdev-lab/dbshield",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "transport": {
         "type": "stdio"
       },

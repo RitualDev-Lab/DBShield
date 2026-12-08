@@ -144,7 +144,7 @@ export function getTopMonitorSnapshot(safetyTier = "BALANCED"): TopMonitorSnapsh
 
   return {
     timestamp: new Date().toISOString(),
-    version: "0.2.2",
+    version: "0.2.3",
     safetyTier,
     dialect: "postgresql",
     proxyListenPort: 5433,
