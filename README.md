@@ -174,7 +174,7 @@ Point your agent or ORM (`Prisma`, `Drizzle`, `TypeORM`, `psql`) at DBShield (`n
 
 ---
 
-## Why DBShield vs PgBouncer, Cloud WAFs, & Regex Proxies?
+## ⚖️ Comparison: Why DBShield vs PgBouncer, Cloud WAFs, & Regex Proxies?
 
 | Capability | DBShield (`@ritualdev-lab/dbshield`) | PgBouncer | Cloud WAFs (AWS / Cloudflare) | Naive Regex SQL Proxies |
 | :--- | :---: | :---: | :---: | :---: |
@@ -188,7 +188,7 @@ Point your agent or ORM (`Prisma`, `Drizzle`, `TypeORM`, `psql`) at DBShield (`n
 
 ---
 
-## 🚀 Key Capabilities
+## ⚡ Features & Key Capabilities
 
 - 🧪 **Dry-Run Auto-Rollback Sandboxing & Intent vs. Effect Gap Engine**: Executes writes in an isolated transaction envelope (`BEGIN TRANSACTION READ ONLY; ... ROLLBACK;`). Calculates the exact difference between the agent's stated intent and actual row/column impact before anything touches production.
 - 📁 **SQLite OS Page-Level VFS Shim (`SqliteVfsShim`)**: Intercepts OS disk page read/write operations (4096-byte pages), blocking agents from altering `.sqlite` or `.db` files via direct filesystem access outside the DBShield wire proxy (`UNAUTHORIZED_DIRECT_FS_WRITE`).

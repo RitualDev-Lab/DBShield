@@ -1,8 +1,20 @@
 # DBShield Python SDK
 
-**Safety-first database guardrail, SQL AST firewall & sandboxing wire proxy for autonomous AI coding agents in Python.**
+> **SQL AST firewall, destructive DDL blocker, transaction rollback sandbox & PII masker for AI agents in Python (`py.typed`).**
 
-Protect your databases from accidental bulk deletes, catastrophic drops, locks, and PII leaks when paired with LangChain, CrewAI, LlamaIndex, SQLAlchemy, Cursor, and Claude Code.
+[![PyPI version](https://img.shields.io/pypi/v/dbshield-defense.svg?style=flat-square&color=3775A9)](https://pypi.org/project/dbshield-defense/)
+[![Typed](https://img.shields.io/badge/Typing-py.typed-blue?style=flat-square)](https://typing.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://github.com/RitualDev-Lab/DBShield/blob/main/LICENSE)
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/RitualDev-Lab/DBShield/main/assets/demo.gif" alt="DBShield SQL AST Firewall & Guardrail Demo" width="820" />
+</p>
+
+## ⚡ Features
+
+- **SQL AST Firewall**: Blocks `DROP TABLE`, `TRUNCATE`, tautologies (`WHERE 1=1`), and unindexed full-table scans pre-execution.
+- **PII Masking & Transaction Sandbox**: Masks SSNs, emails, and secrets in query results and runs dry-run rollbacks safely.
+- **Native Framework Wrappers**: Out-of-the-box adapters for `LangChain`, `CrewAI`, `LlamaIndex`, and `SQLAlchemy`.
 
 ---
 
@@ -101,6 +113,25 @@ from dbshield.integrations.crewai import DBShieldDatabaseTool
 tool = DBShieldDatabaseTool(database_url="sqlite:///company.db")
 # Pass 'tool' to your CrewAI agent
 ```
+
+---
+
+## ⚙️ Configuration
+
+Control safety policy tiers (`STRICT`, `BALANCED`, `AUDIT_ONLY`) and air-gapped local enforcement:
+
+```bash
+export DBSHIELD_AIR_GAPPED=1
+export DBSHIELD_TIER=STRICT
+```
+
+## ⚖️ Comparison with Alternatives
+
+| Capability | `dbshield-defense` | Regex SQL Filters | Read-Only DB Roles |
+| :--- | :---: | :---: | :---: |
+| **AST tautology (`WHERE 1=1`) & DDL blocking** | ✅ Full AST check | ❌ Easily bypassed | ⚠️ Blocks safe writes too |
+| **Result-row PII masking before LLM context** | ✅ Built-in | ❌ None | ❌ None |
+| **LangChain / CrewAI / SQLAlchemy hooks** | ✅ Native | ❌ Manual | ❌ N/A |
 
 ---
 
