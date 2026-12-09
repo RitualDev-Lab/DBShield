@@ -21,8 +21,12 @@
 ## 📦 Installation & Supported Environments
 
 ```bash
+# Project library install:
 pip install dbshield-defense
+# Or launch the Node MCP server standalone without installing: npx -y @ritualdev-lab/dbshield --db ./app.db
 ```
+
+**Minimal Config (`DBShieldGuard`):** `guard = DBShieldGuard(safety_tier="BALANCED", max_mutation_rows=50)` (env: `DBSHIELD_SAFETY_TIER=STRICT`).
 
 - **Supported Python Versions**: Python `>= 3.9` (`py.typed` PEP 561 typed package).
 - **Platform Notes**: Pure-Python AST guard (`DBShieldGuard`), PII redactor, and framework adapters run across Linux, macOS, and Windows; database connectivity requires your chosen database driver (`sqlite3` stdlib or optional `sqlalchemy` / `langchain` / `crewai` / `llamaindex` extras).
