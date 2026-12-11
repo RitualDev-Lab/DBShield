@@ -80,10 +80,7 @@
     "typescript": "7.0.2"
   },
   "pnpm": {
-    "onlyBuiltDependencies": [
-      "@biomejs/biome",
-      "esbuild"
-    ],
+    "onlyBuiltDependencies": ["@biomejs/biome", "esbuild"],
     "overrides": {
       "@hono/node-server": "^2.1.8",
       "hono": "^4.13.16",
@@ -106,8 +103,5 @@
   "engines": {
     "node": ">=20.0.0"
   },
-  "onlyBuiltDependencies": [
-    "@biomejs/biome",
-    "esbuild"
-  ]
+  "onlyBuiltDependencies": ["@biomejs/biome", "esbuild"]
 }
