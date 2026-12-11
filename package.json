@@ -40,7 +40,8 @@
     "verify:pack": "npm run verify:release && npm run build && npm test && npm pack --dry-run",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "check": "biome check ."
+    "check": "biome check .",
+    "pretest": "npm run build"
   },
   "keywords": [
     "ai-agent-security",

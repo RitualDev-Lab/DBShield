@@ -45,6 +45,11 @@ export class EndpointCircuitBreaker {
 }
 
 export function resolveProxyForUrl(targetUrl: string, explicitProxy?: string): string | undefined {
+  // An explicitly configured proxy always wins (curl/Go semantics):
+  // NO_PROXY only suppresses proxies derived from the environment.
+  // Previously a developer/CI machine with 127.0.0.1 in NO_PROXY silently
+  // bypassed an explicit proxyUrl, breaking proxy tests and real tunnels.
+  if (explicitProxy) return explicitProxy;
   const url = new URL(targetUrl);
   const noProxy = (process.env.NO_PROXY || process.env.no_proxy || "")
     .split(",")
@@ -55,7 +60,6 @@ export function resolveProxyForUrl(targetUrl: string, explicitProxy?: string): s
     return undefined;
   }
   return (
-    explicitProxy ||
     (url.protocol === "https:" ? process.env.HTTPS_PROXY || process.env.https_proxy : undefined) ||
     process.env.HTTP_PROXY ||
     process.env.http_proxy
