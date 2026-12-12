@@ -11,6 +11,7 @@ import {
   installWindsurf,
 } from "./configurator/index.js";
 import { DashboardServer } from "./dashboard/index.js";
+import { checkLicensed, getLicenseStatus } from "./enterprise-license.js";
 import { SqlGuardEngine } from "./guard/engine.js";
 import { PostgresWireProxy } from "./proxy/index.js";
 import { createMcpServer } from "./server/index.js";
@@ -36,6 +37,7 @@ const HELP_TEXT = `
     report               Generate verifiable SOC 2 / ISO 27001 compliance audit report & PDF
     status               Inspect database connection and active security parameters
     benchmark            Run sub-millisecond wire-proxy latency benchmark
+    license status     Show offline license status (plan/seats/expiry; no network)
     badge <tool-name>    Generate "Secured by DBShield" verified sponsor badge markdown / SVG
     upgrade [--tier]     View Team and Enterprise licensing & integration guide
     init                 Generate a default dbshield.config.json in the current directory
@@ -107,6 +109,21 @@ async function main() {
   }
 
   switch (command) {
+    case "license": {
+      // `dbshield license status` — offline verification, no network.
+      const status = getLicenseStatus();
+      if (status.licensed) {
+        console.log(
+          `Licensed: plan=${status.plan} seats=${status.seats} org=${status.orgId} expires=${new Date(status.expiresAt ?? 0).toISOString()} (${status.daysRemaining} days remaining)`,
+        );
+      } else {
+        console.log(`Not licensed: ${status.reason ?? "no valid license key"}`);
+        console.log("Plans: https://ritualdev.in/pricing/");
+      }
+      process.exit(0);
+      break;
+    }
+
     case "demo": {
       const { runDbShieldDemo } = await import("./demo.js");
       await runDbShieldDemo();
@@ -320,6 +337,14 @@ Support & Inquiries:    support@ritualdev.in
     }
 
     case "dashboard": {
+      // Phase 6: the dashboard server is an Enterprise feature. Fail closed
+      // with an upgrade message instead of starting unlicensed.
+      const lic = checkLicensed("dashboard");
+      if (!lic.allowed) {
+        console.error(`DBShield dashboard requires an Enterprise license. ${lic.reason ?? ""}`);
+        console.error("Plans: https://ritualdev.in/pricing/  (or `dbshield license status`)");
+        process.exit(1);
+      }
       const config = await loadConfig();
       const portIdx = args.indexOf("--port");
       const listenPort =
