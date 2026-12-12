@@ -17,3 +17,4 @@ export * from "./approval/index.js";
 export * from "./dashboard/index.js";
 export * from "./auth/index.js";
 export * from "./compliance/index.js";
+export * from "./enterprise-license.js";
