@@ -360,7 +360,16 @@ Support & Inquiries:    support@ritualdev.in
     }
 
     case "proxy": {
-      const config = await loadConfig();
+      const loadedConfig = await loadConfig();
+      // `--tier STRICT|BALANCED|PERMISSIVE` overrides the configured safety
+      // tier for this proxy run (e.g. `dbshield proxy --port 5433 --tier STRICT`).
+      const tierIdx = args.indexOf("--tier");
+      const tierArg =
+        tierIdx !== -1 && args[tierIdx + 1] ? args[tierIdx + 1].toUpperCase() : undefined;
+      const config =
+        tierArg === "STRICT" || tierArg === "BALANCED" || tierArg === "PERMISSIVE"
+          ? { ...loadedConfig, safetyTier: tierArg as "STRICT" | "BALANCED" | "PERMISSIVE" }
+          : loadedConfig;
       const portIdx = args.indexOf("--port");
       const listenPort =
         portIdx !== -1 && args[portIdx + 1]
