@@ -1,0 +1,29 @@
+{
+  "name": "dbshield-prisma-drizzle-example",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Prisma and Drizzle ORM through the DBShield proxy (port 5433, STRICT): prepared DROP/DELETE blocked before PostgreSQL.",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "generate": "prisma generate",
+    "db:push": "prisma db push",
+    "example:prisma": "tsx src/prisma-example.ts",
+    "example:drizzle": "tsx src/drizzle-example.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/pg": "^8.11.0",
+    "prisma": "^6.19.3",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.0"
+  }
+}
