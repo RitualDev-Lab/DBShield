@@ -39,8 +39,10 @@ export interface RemoteApprovalStatus {
 export function loadDbShieldCloudConfig(
   overrides?: Partial<DbShieldCloudConfig>,
 ): DbShieldCloudConfig | null {
-  const orgId = overrides?.orgId || process.env.DBSHIELD_ORG_ID || process.env.AGENTSHIELD_ORG_ID || "";
-  const token = overrides?.token || process.env.DBSHIELD_TOKEN || process.env.AGENTSHIELD_TOKEN || "";
+  const orgId =
+    overrides?.orgId || process.env.DBSHIELD_ORG_ID || process.env.AGENTSHIELD_ORG_ID || "";
+  const token =
+    overrides?.token || process.env.DBSHIELD_TOKEN || process.env.AGENTSHIELD_TOKEN || "";
   const endpoint =
     overrides?.endpoint ||
     process.env.DBSHIELD_CONTROL_PLANE_URL ||
@@ -108,7 +110,10 @@ export class DbShieldCloudClient {
     }
   }
 
-  public async getApprovalStatus(approvalId: string, timeoutMs = 3500): Promise<RemoteApprovalStatus> {
+  public async getApprovalStatus(
+    approvalId: string,
+    timeoutMs = 3500,
+  ): Promise<RemoteApprovalStatus> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
