@@ -15,6 +15,7 @@ import { type PiiRedactionReport, PiiRedactor } from "../pii/index.js";
 import { DistributedSandboxEngine, SandboxEngine } from "../sandbox/index.js";
 import { SemanticIntentGuard } from "../semantic/index.js";
 import type { DBShieldConfig, DatabaseAdapter } from "../types/index.js";
+import { getPackageVersion } from "../version.js";
 
 export interface McpServerInstance {
   server: McpServer;
@@ -65,7 +66,7 @@ export async function createMcpServer(
 
   const server = new McpServer({
     name: "dbshield",
-    version: "0.1.0",
+    version: getPackageVersion(),
   });
 
   // Base ping / status tool
@@ -82,7 +83,7 @@ export async function createMcpServer(
             text: JSON.stringify(
               {
                 status: "ONLINE",
-                shieldVersion: "0.1.0",
+                shieldVersion: getPackageVersion(),
                 dialect: config.dialect,
                 safetyTier: config.safetyTier,
                 piiMaskingEnabled: config.enablePiiMasking,

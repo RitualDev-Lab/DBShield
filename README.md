@@ -13,14 +13,17 @@ Local wire-protocol SQL firewall, dry-run blast-radius sandbox, and non-blocking
 ### Try it in 10 seconds
 
 ```bash
-# Run the 45-second disaster prevented demo (blocks DROP TABLE, full scan + PII, emits Slack Approve/Reject card)
-npx @ritualdev-lab/dbshield demo
+# Zero-install CLI (npx -y)
+npx -y @ritualdev-lab/dbshield demo
+npx -y @ritualdev-lab/dbshield audit . --markdown
+npx -y @ritualdev-lab/dbshield proxy --port 5433 --tier STRICT
 
-# Start the local wire-protocol firewall proxy (points at your local Postgres on :5432)
-npx @ritualdev-lab/dbshield proxy --port 5433 --tier STRICT
+# Global CLI install (npm install -g)
+npm install -g @ritualdev-lab/dbshield
+dbshield init
 
 # Or expose DBShield as an MCP server for Claude Desktop / Cursor
-npx @ritualdev-lab/dbshield mcp
+npx -y @ritualdev-lab/dbshield mcp
 ```
 
 ```text
