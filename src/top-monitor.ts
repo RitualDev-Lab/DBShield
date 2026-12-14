@@ -8,6 +8,7 @@
 
 import { platform } from "node:os";
 import readline from "node:readline";
+import { getPackageVersion } from "./version.js";
 
 export interface DatabaseSessionInfo {
   sessionId: string;
@@ -144,7 +145,7 @@ export function getTopMonitorSnapshot(safetyTier = "BALANCED"): TopMonitorSnapsh
 
   return {
     timestamp: new Date().toISOString(),
-    version: "0.2.3",
+    version: getPackageVersion(),
     safetyTier,
     dialect: "postgresql",
     proxyListenPort: 5433,

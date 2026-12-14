@@ -32,7 +32,7 @@ const HELP_TEXT = `
     demo                 Run live SQL block, PII redaction & Slack approval demo
     proxy                Launch PostgreSQL wire-protocol proxy on TCP port (default: 5433)
     top                  Launch live interactive terminal process & query monitor
-    audit [path]         Audit SQL migration files & schemas for lock hazards & drops
+    audit [path]         Audit SQL migration files & schemas (--json / --markdown)
     dashboard            Launch real-time live query approval feed & web dashboard (default: 3100)
     report               Generate verifiable SOC 2 / ISO 27001 compliance audit report & PDF
     status               Inspect database connection and active security parameters
@@ -63,6 +63,7 @@ const HELP_TEXT = `
     --metrics-host <host>               Prometheus metrics listen host (default: 127.0.0.1)
     --no-metrics                        Disable Prometheus metrics exporter
     --once                              Run monitor or check once without interactive loop
+    --markdown                          Output shareable Markdown summary (audit)
     --json                              Output results in JSON format
     --version, -v                       Display DBShield version
     --help, -h                          Display this help message
@@ -204,10 +205,42 @@ Verification:   HMAC-SHA256 Cryptographically Sealed
     case "audit": {
       const target = args[1] && !args[1].startsWith("--") ? args[1] : "./";
       const isJson = args.includes("--json");
+      const isMarkdown = args.includes("--markdown");
       const report = await runAuditScan(target);
 
       if (isJson) {
         console.log(JSON.stringify(report, null, 2));
+        process.exit(report.passed ? 0 : 1);
+      }
+
+      if (isMarkdown) {
+        const mdLines = [
+          "### 🛡️ DBShield Static Schema & Migration Audit",
+          "",
+          "| Metric | Value |",
+          "| :--- | :--- |",
+          `| Target Path | \`${path.resolve(target)}\` |`,
+          `| Files Scanned | ${report.scannedFiles} |`,
+          `| Statements Checked | ${report.totalStatements} |`,
+          `| Hazards Found | ${report.hazards.length} |`,
+          `| Security Score | **${report.score}/100** (${report.passed ? "PASSED" : "FAILED"}) |`,
+          "",
+        ];
+        if (report.hazards.length > 0) {
+          mdLines.push("#### Findings");
+          for (const h of report.hazards) {
+            mdLines.push(
+              `- **[${h.severity}]** \`${h.file}:${h.line}\` (${h.category}): ${h.recommendation}`,
+            );
+          }
+          mdLines.push("");
+        } else {
+          mdLines.push(
+            "✅ Zero lock hazards, destructive drops, or tautology mutations detected.",
+            "",
+          );
+        }
+        console.log(mdLines.join("\n"));
         process.exit(report.passed ? 0 : 1);
       }
 
