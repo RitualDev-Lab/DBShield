@@ -17,7 +17,7 @@ import { PostgresWireProxy } from "./proxy/index.js";
 import { createMcpServer } from "./server/index.js";
 import { runTopMonitor } from "./top-monitor.js";
 
-const VERSION = "0.2.3";
+const VERSION = "0.2.4";
 
 const HELP_TEXT = `
   🛡️  DBShield - Database Guardrail & Sandboxing MCP Server v${VERSION}
