@@ -358,6 +358,10 @@ export interface DBShieldConfig {
   dashboardPort?: number; // Port for live query approval web dashboard (default 3100)
   dashboardHost?: string; // Host for dashboard (default "127.0.0.1")
   requireApprovalForMutations?: boolean; // Block sensitive mutations until approved via dashboard
+  blockedOperations?: string[]; // Org-enforced blocked SQL ops (e.g. ['DROP', 'TRUNCATE', 'ALTER', 'DELETE_NO_WHERE', 'UPDATE_NO_WHERE'])
+  protectedTables?: string[]; // Org-enforced protected table names requiring strict/approval guardrails
+  remoteApprovalTimeoutMs?: number; // Max wait time when polling remote /api/v1/dbshield/approvals
+  remoteApprovalPollIntervalMs?: number; // Poll interval when awaiting remote approval decision
   airGapped?: boolean; // 100% offline mode: zero outbound network phone-homes, strictly local telemetry & models
   sso?: SsoConfig; // SSO/OIDC/SAML authentication configuration
   chatOps?: ChatOpsConfig; // Slack & Microsoft Teams interactive mutation approval integration
