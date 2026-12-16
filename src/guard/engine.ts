@@ -341,7 +341,9 @@ export class SqlGuardEngine {
             suggestion: "Check SQL syntax for standard compliance with the active dialect.",
           },
         ],
-        warnings: ["[DBShield Break-Glass] Audit-only override permitted unparsable SQL without blocking."],
+        warnings: [
+          "[DBShield Break-Glass] Audit-only override permitted unparsable SQL without blocking.",
+        ],
         requiresDryRun: false,
       };
     }

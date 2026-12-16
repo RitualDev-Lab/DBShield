@@ -622,7 +622,10 @@ export class PostgresWireProxy {
                 severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
                 category: "break-glass",
                 action: "break_glass_audit",
-                summary: `[Break-Glass Audit-Only] ${evaluation.operation}: ${evaluation.violations.map((v) => v.message).join("; ").slice(0, 260)}`,
+                summary: `[Break-Glass Audit-Only] ${evaluation.operation}: ${evaluation.violations
+                  .map((v) => v.message)
+                  .join("; ")
+                  .slice(0, 260)}`,
                 database: "postgres",
               })
               .catch(() => {});
@@ -794,7 +797,10 @@ export class PostgresWireProxy {
           targetTables: astResult.targetTables,
           violations: vsEval.violations,
           warnings: allowByBreakGlass
-            ? [...astResult.warnings, "[DBShield Break-Glass] Audit-only override bypassed Virtual Schema RBAC block."]
+            ? [
+                ...astResult.warnings,
+                "[DBShield Break-Glass] Audit-only override bypassed Virtual Schema RBAC block.",
+              ]
             : astResult.warnings,
           requiresDryRun: false,
         };
@@ -818,7 +824,10 @@ export class PostgresWireProxy {
             suggestion: migrationReport.safeMigrationPlan.join(" -> "),
           })),
           warnings: allowByBreakGlass
-            ? [...migrationReport.warnings, "[DBShield Break-Glass] Audit-only override bypassed Migration DDL gate."]
+            ? [
+                ...migrationReport.warnings,
+                "[DBShield Break-Glass] Audit-only override bypassed Migration DDL gate.",
+              ]
             : migrationReport.warnings,
           requiresDryRun: false,
         };
@@ -849,7 +858,10 @@ export class PostgresWireProxy {
             },
           ],
           warnings: allowByBreakGlass
-            ? [...semanticResult.warnings, "[DBShield Break-Glass] Audit-only override bypassed Semantic Guard."]
+            ? [
+                ...semanticResult.warnings,
+                "[DBShield Break-Glass] Audit-only override bypassed Semantic Guard.",
+              ]
             : semanticResult.warnings,
           requiresDryRun: false,
         };
