@@ -362,6 +362,8 @@ export interface DBShieldConfig {
   protectedTables?: string[]; // Org-enforced protected table names requiring strict/approval guardrails
   remoteApprovalTimeoutMs?: number; // Max wait time when polling remote /api/v1/dbshield/approvals
   remoteApprovalPollIntervalMs?: number; // Poll interval when awaiting remote approval decision
+  auditOnly?: boolean; // Emergency Break-Glass log-and-alert mode (do not block)
+  breakGlassActive?: boolean;
   airGapped?: boolean; // 100% offline mode: zero outbound network phone-homes, strictly local telemetry & models
   sso?: SsoConfig; // SSO/OIDC/SAML authentication configuration
   chatOps?: ChatOpsConfig; // Slack & Microsoft Teams interactive mutation approval integration

@@ -197,4 +197,56 @@ describe("Phase 2: DBShield Cloud Control Plane & Zero-Touch MDM Wiring", () => 
       }
     }
   });
+
+  it("switches DBShield guardrails into audit-only bypass when Break-Glass override is active and restores blocking on expiry", async () => {
+    const { applyRemotePolicyToConfig } = await import("../src/remote-control-plane.js");
+    const { SqlGuardEngine } = await import("../src/guard/engine.js");
+    const { DEFAULT_CONFIG } = await import("../src/config/index.js");
+
+    const activeCfg = applyRemotePolicyToConfig(DEFAULT_CONFIG, {
+      orgId: "acme-bg",
+      safetyTier: "STRICT",
+      blockedOperations: ["DROP", "TRUNCATE"],
+      protectedTables: ["users"],
+      requireApprovalForDdl: true,
+      maxRowsUnfiltered: 100,
+      auditOnly: true,
+      enforcementMode: "audit-only",
+      breakGlass: {
+        active: true,
+        durationHours: 1,
+        activatedBy: "cto@acme.io",
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+      updatedAt: new Date().toISOString(),
+    });
+    assert.equal(activeCfg.auditOnly, true);
+    assert.equal(activeCfg.breakGlassActive, true);
+    assert.equal(activeCfg.safetyTier, "PERMISSIVE");
+
+    const auditGuard = new SqlGuardEngine(activeCfg);
+    const evalAllowed = auditGuard.evaluate("DROP TABLE users;");
+    assert.equal(evalAllowed.allowed, true);
+
+    const restoredCfg = applyRemotePolicyToConfig(activeCfg, {
+      orgId: "acme-bg",
+      safetyTier: "STRICT",
+      blockedOperations: ["DROP", "TRUNCATE"],
+      protectedTables: ["users"],
+      requireApprovalForDdl: true,
+      maxRowsUnfiltered: 100,
+      auditOnly: false,
+      enforcementMode: "enforce",
+      breakGlass: {
+        active: true,
+        expiresAt: new Date(Date.now() - 10_000).toISOString(),
+      },
+      updatedAt: new Date().toISOString(),
+    });
+    assert.equal(restoredCfg.auditOnly, false);
+    assert.equal(restoredCfg.safetyTier, "STRICT");
+    const strictGuard = new SqlGuardEngine(restoredCfg);
+    const evalBlocked = strictGuard.evaluate("DROP TABLE users;");
+    assert.equal(evalBlocked.allowed, false);
+  });
 });

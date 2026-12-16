@@ -43,6 +43,15 @@ function readJsonCredFile(filePath: string): MdmEnrollmentRecord | null {
   }
 }
 
+export interface RemoteBreakGlassState {
+  active: boolean;
+  durationHours?: number;
+  activatedBy?: string;
+  reason?: string;
+  activatedAt?: string;
+  expiresAt?: string;
+}
+
 export interface RemoteDbShieldPolicy {
   orgId: string;
   safetyTier: "STRICT" | "MODERATE" | "PERMISSIVE";
@@ -50,6 +59,9 @@ export interface RemoteDbShieldPolicy {
   protectedTables: string[];
   requireApprovalForDdl: boolean;
   maxRowsUnfiltered: number;
+  auditOnly?: boolean;
+  enforcementMode?: "enforce" | "audit-only";
+  breakGlass?: RemoteBreakGlassState;
   updatedAt: string;
 }
 
@@ -130,6 +142,32 @@ export function applyRemotePolicyToConfig(
   baseConfig: DBShieldConfig,
   policy: RemoteDbShieldPolicy,
 ): DBShieldConfig {
+  const bg = policy.breakGlass;
+  const bgNotExpired = !bg?.expiresAt || Date.parse(bg.expiresAt) > Date.now();
+  const breakGlassActive = Boolean(
+    (bg?.active && bgNotExpired) ||
+      policy.auditOnly === true ||
+      policy.enforcementMode === "audit-only",
+  );
+
+  if (breakGlassActive) {
+    console.warn(
+      `🚨 [DBShield Break-Glass] Audit-only override ACTIVE${bg?.expiresAt ? ` (expires ${bg.expiresAt})` : ""}. SQL violations will log and alert without blocking queries.`,
+    );
+    return {
+      ...baseConfig,
+      safetyTier: "PERMISSIVE",
+      blockedOperations: Array.isArray(policy.blockedOperations)
+        ? policy.blockedOperations.map((s) => s.toUpperCase())
+        : [],
+      protectedTables: Array.isArray(policy.protectedTables) ? policy.protectedTables : [],
+      allowDestructiveDDL: true,
+      requireApprovalForMutations: false,
+      auditOnly: true,
+      breakGlassActive: true,
+    };
+  }
+
   const mappedTier: DBShieldConfig["safetyTier"] =
     policy.safetyTier === "MODERATE" ? "BALANCED" : policy.safetyTier;
   const blockedOps = Array.isArray(policy.blockedOperations)
@@ -149,6 +187,8 @@ export function applyRemotePolicyToConfig(
         : baseConfig.maxRowsPerRead,
     allowDestructiveDDL: blocksDestructiveDdl ? false : baseConfig.allowDestructiveDDL,
     requireApprovalForMutations: Boolean(policy.requireApprovalForDdl),
+    auditOnly: false,
+    breakGlassActive: false,
   };
 
   if (mappedTier === "STRICT") {
