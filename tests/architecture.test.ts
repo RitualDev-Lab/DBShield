@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { SqliteAdapter } from "../src/adapters/sqlite.js";
@@ -100,11 +101,12 @@ test("MCP Server - Factory & Lifecycle Initialization", async () => {
 });
 
 test("DBShield CLI - Help and Version Flags", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8"));
   const cliPath = path.resolve("dist/cli.js");
   const versionOutput = execSync(`"${process.execPath}" "${cliPath}" --version`, {
     encoding: "utf8",
   });
-  assert.ok(versionOutput.includes("dbshield v0.2.4"));
+  assert.ok(versionOutput.includes(`dbshield v${pkg.version}`));
 
   const helpOutput = execSync(`"${process.execPath}" "${cliPath}" --help`, { encoding: "utf8" });
   assert.ok(helpOutput.includes("DBShield - Database Guardrail & Sandboxing MCP Server"));

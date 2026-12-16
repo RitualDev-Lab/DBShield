@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-16
+
+### Added
+- **Control Plane Sync & MDM (`src/remote-control-plane.ts`, `src/cli.ts`)**: Wired `DbShieldCloudClient` into MCP and PostgreSQL wire-proxy startup with zero-touch MDM enrollment (`%ProgramData%\RitualDev\enroll.json` / `/etc/ritualdev/enroll.json`), Break-Glass `auditOnly` override support, and plan-scoped SLA alignment.
+
+### Docs
+- Aligned `SOC2_ISO27001_COMPLIANCE.md` with live CI verification and hash-chained archival.
+
 ## [0.2.2] - 2026-12-07
 
 ### Added
