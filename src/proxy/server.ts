@@ -616,6 +616,17 @@ export class PostgresWireProxy {
 
           // Query is allowed
           this.stats.queriesAllowed++;
+          if (this.config.auditOnly && evaluation.violations.length > 0 && this.cloudClient) {
+            void this.cloudClient
+              .recordAuditEvent({
+                severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
+                category: "break-glass",
+                action: "break_glass_audit",
+                summary: `[Break-Glass Audit-Only] ${evaluation.operation}: ${evaluation.violations.map((v) => v.message).join("; ").slice(0, 260)}`,
+                database: "postgres",
+              })
+              .catch(() => {});
+          }
           this.metricsRegistry.queriesTotal.inc({
             status: "allowed",
             safety_tier: this.config.safetyTier,
@@ -769,18 +780,22 @@ export class PostgresWireProxy {
       return astResult;
     }
 
+    const allowByBreakGlass = Boolean(this.config.auditOnly);
+
     // 1b. Virtual Schema & Column RBAC Policy
     if (this.virtualSchema?.isEnabled()) {
       const vsEval = this.virtualSchema.evaluateAccess(sql, "postgres", this.role);
       if (!vsEval.allowed) {
         return {
-          allowed: false,
+          allowed: allowByBreakGlass,
           riskLevel: "CRITICAL" as const,
           riskScore: 95,
           operation: astResult.operation,
           targetTables: astResult.targetTables,
           violations: vsEval.violations,
-          warnings: astResult.warnings,
+          warnings: allowByBreakGlass
+            ? [...astResult.warnings, "[DBShield Break-Glass] Audit-only override bypassed Virtual Schema RBAC block."]
+            : astResult.warnings,
           requiresDryRun: false,
         };
       }
@@ -791,7 +806,7 @@ export class PostgresWireProxy {
       const migrationReport = this.migrationGuard.validateMigration(sql, "postgres");
       if (!migrationReport.safe) {
         return {
-          allowed: false,
+          allowed: allowByBreakGlass,
           riskLevel: "CRITICAL" as const,
           riskScore: migrationReport.riskScore,
           operation: astResult.operation,
@@ -802,7 +817,9 @@ export class PostgresWireProxy {
             severity: v.severity,
             suggestion: migrationReport.safeMigrationPlan.join(" -> "),
           })),
-          warnings: migrationReport.warnings,
+          warnings: allowByBreakGlass
+            ? [...migrationReport.warnings, "[DBShield Break-Glass] Audit-only override bypassed Migration DDL gate."]
+            : migrationReport.warnings,
           requiresDryRun: false,
         };
       }
@@ -816,7 +833,7 @@ export class PostgresWireProxy {
       const semanticResult = this.semanticGuard.evaluate(sql);
       if (!semanticResult.allowed) {
         return {
-          allowed: false,
+          allowed: allowByBreakGlass,
           riskLevel: semanticResult.riskLevel,
           riskScore: 85,
           operation: astResult.operation,
@@ -831,7 +848,9 @@ export class PostgresWireProxy {
               suggestion: semanticResult.suggestion,
             },
           ],
-          warnings: semanticResult.warnings,
+          warnings: allowByBreakGlass
+            ? [...semanticResult.warnings, "[DBShield Break-Glass] Audit-only override bypassed Semantic Guard."]
+            : semanticResult.warnings,
           requiresDryRun: false,
         };
       }

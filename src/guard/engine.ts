@@ -326,6 +326,26 @@ export class SqlGuardEngine {
       upper.includes("DELETE ") ||
       upper.includes("UPDATE ");
 
+    if (this.config.auditOnly) {
+      return {
+        allowed: true,
+        riskLevel: hasDestructiveKeywords ? "CRITICAL" : "CAUTION",
+        riskScore: hasDestructiveKeywords ? 75 : 30,
+        operation: "UNKNOWN",
+        targetTables: [],
+        violations: [
+          {
+            code: "UNPARSABLE_SQL_QUERY",
+            message: `Could not safely parse SQL query: ${parseError}`,
+            severity: "BLOCKED",
+            suggestion: "Check SQL syntax for standard compliance with the active dialect.",
+          },
+        ],
+        warnings: ["[DBShield Break-Glass] Audit-only override permitted unparsable SQL without blocking."],
+        requiresDryRun: false,
+      };
+    }
+
     if (this.config.safetyTier === "STRICT" || hasDestructiveKeywords) {
       return {
         allowed: false,
@@ -368,7 +388,10 @@ export class SqlGuardEngine {
     return "SAFE";
   }
 
-  private isAllowedUnderTier(level: RiskLevel, violations: GuardrailViolation[]): boolean {
+  private isAllowedUnderTier(level: RiskLevel, _violations: GuardrailViolation[]): boolean {
+    if (this.config.auditOnly) {
+      return true;
+    }
     if (level === "CRITICAL" || level === "BLOCKED") {
       return false;
     }
