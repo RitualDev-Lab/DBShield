@@ -12,6 +12,7 @@ import { QueryExplainer } from "../explain/index.js";
 import { SqlGuardEngine } from "../guard/index.js";
 import { MigrationSafetyEngine } from "../migration/index.js";
 import { type PiiRedactionReport, PiiRedactor } from "../pii/index.js";
+import { type DbShieldCloudClient, syncDbShieldCloudPolicy } from "../remote-control-plane.js";
 import { DistributedSandboxEngine, SandboxEngine } from "../sandbox/index.js";
 import { SemanticIntentGuard } from "../semantic/index.js";
 import type { DBShieldConfig, DatabaseAdapter } from "../types/index.js";
@@ -32,6 +33,7 @@ export interface McpServerInstance {
   costGateEngine: CostGateEngine;
   migrationEngine: MigrationSafetyEngine;
   semanticGuard: SemanticIntentGuard;
+  cloudClient: DbShieldCloudClient | null;
   start(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -40,7 +42,10 @@ export async function createMcpServer(
   customConfig?: Partial<DBShieldConfig>,
 ): Promise<McpServerInstance> {
   const baseConfig = await loadConfig();
-  const config: DBShieldConfig = { ...baseConfig, ...customConfig };
+  const mergedBase: DBShieldConfig = { ...baseConfig, ...customConfig };
+  const cloudSync = await syncDbShieldCloudPolicy(mergedBase);
+  const config: DBShieldConfig = { ...cloudSync.config, ...customConfig };
+  const cloudClient = cloudSync.cloudClient;
 
   const adapter = createDatabaseAdapter(config);
   await adapter.connect();
@@ -187,51 +192,117 @@ export async function createMcpServer(
           violations: evaluation.violations.map((v) => v.code),
         });
 
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
+        if (cloudClient) {
+          await cloudClient
+            .recordAuditEvent({
+              severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
+              category: evaluation.violations[0]?.code || "sql-guardrail",
+              summary: evaluation.violations[0]?.message || `Blocked ${evaluation.operation} query`,
+              database: config.dialect,
+              action: "blocked",
+              agentId: "dbshield-mcp",
+              sql,
+            } as Parameters<DbShieldCloudClient["recordAuditEvent"]>[0])
+            .catch(() => {});
+
+          if (
+            config.requireApprovalForMutations &&
+            (evaluation.operation.startsWith("DDL") ||
+              evaluation.operation === "DELETE" ||
+              evaluation.operation === "UPDATE")
+          ) {
+            try {
+              const approvalRes = await cloudClient.waitForApproval(
                 {
-                  status: "BLOCKED",
-                  blockedBy: "DBShield AST Guardrail Engine",
-                  riskLevel: evaluation.riskLevel,
-                  riskScore: evaluation.riskScore,
-                  operation: evaluation.operation,
-                  targetTables: evaluation.targetTables,
-                  violations: evaluation.violations,
-                  warnings: evaluation.warnings,
-                  suggestion:
-                    evaluation.violations[0]?.suggestion ||
-                    "Please revise your SQL statement to satisfy DBShield safety guardrails.",
+                  requestedBy: "dbshield-mcp",
+                  databaseName: config.dialect,
+                  statementPreview: sql,
+                  riskLevel: evaluation.riskLevel === "CRITICAL" ? "CRITICAL" : "HIGH",
+                  reason:
+                    evaluation.violations[0]?.message ||
+                    `${evaluation.operation} intercepted by DBShield cloud policy — awaiting approval`,
                 },
-                null,
-                2,
-              ),
-            },
-          ],
-        };
-      }
-
-      // Check Human-In-The-Loop Live Query Approval Gate
-      if (
-        config.requireApprovalForMutations &&
-        ["UPDATE", "DELETE", "INSERT", "DDL_DROP", "DDL_TRUNCATE"].includes(evaluation.operation)
-      ) {
-        const approvalReq = approvalQueue.enqueue({
-          sql,
-          operation: evaluation.operation,
-          riskLevel: evaluation.riskLevel,
-          riskScore: evaluation.riskScore,
-          targetTables: evaluation.targetTables,
-          piiRedacted: config.enablePiiMasking,
-        });
-
-        dashboardServer?.broadcastEvent("approval", approvalReq);
-
-        const decision = await approvalQueue.waitForDecision(approvalReq.id, 5000);
-        if (decision !== "APPROVED") {
+                {
+                  pollIntervalMs: config.remoteApprovalPollIntervalMs ?? 500,
+                  timeoutMs: config.remoteApprovalTimeoutMs ?? 5000,
+                },
+              );
+              if (approvalRes.status !== "approved") {
+                return {
+                  isError: true,
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify(
+                        {
+                          status: "APPROVAL_PENDING_OR_REJECTED",
+                          approvalId: approvalRes.id,
+                          decision: approvalRes.status.toUpperCase(),
+                          decidedBy: approvalRes.decidedBy,
+                          message: `Destructive SQL submitted for remote org approval (${approvalRes.id}); current status: ${approvalRes.status}.`,
+                        },
+                        null,
+                        2,
+                      ),
+                    },
+                  ],
+                };
+              }
+            } catch {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify(
+                      {
+                        status: "BLOCKED",
+                        blockedBy: "DBShield AST Guardrail Engine",
+                        riskLevel: evaluation.riskLevel,
+                        riskScore: evaluation.riskScore,
+                        operation: evaluation.operation,
+                        targetTables: evaluation.targetTables,
+                        violations: evaluation.violations,
+                        warnings: evaluation.warnings,
+                        suggestion:
+                          evaluation.violations[0]?.suggestion ||
+                          "Please revise your SQL statement to satisfy DBShield safety guardrails.",
+                      },
+                      null,
+                      2,
+                    ),
+                  },
+                ],
+              };
+            }
+          } else {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify(
+                    {
+                      status: "BLOCKED",
+                      blockedBy: "DBShield AST Guardrail Engine",
+                      riskLevel: evaluation.riskLevel,
+                      riskScore: evaluation.riskScore,
+                      operation: evaluation.operation,
+                      targetTables: evaluation.targetTables,
+                      violations: evaluation.violations,
+                      warnings: evaluation.warnings,
+                      suggestion:
+                        evaluation.violations[0]?.suggestion ||
+                        "Please revise your SQL statement to satisfy DBShield safety guardrails.",
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+            };
+          }
+        } else {
           return {
             isError: true,
             content: [
@@ -239,10 +310,17 @@ export async function createMcpServer(
                 type: "text",
                 text: JSON.stringify(
                   {
-                    status: "APPROVAL_PENDING_OR_REJECTED",
-                    approvalId: approvalReq.id,
-                    decision,
-                    message: `Mutation on table(s) [${evaluation.targetTables.join(", ")}] requires human review in the DBShield live dashboard feed.`,
+                    status: "BLOCKED",
+                    blockedBy: "DBShield AST Guardrail Engine",
+                    riskLevel: evaluation.riskLevel,
+                    riskScore: evaluation.riskScore,
+                    operation: evaluation.operation,
+                    targetTables: evaluation.targetTables,
+                    violations: evaluation.violations,
+                    warnings: evaluation.warnings,
+                    suggestion:
+                      evaluation.violations[0]?.suggestion ||
+                      "Please revise your SQL statement to satisfy DBShield safety guardrails.",
                   },
                   null,
                   2,
@@ -250,6 +328,88 @@ export async function createMcpServer(
               },
             ],
           };
+        }
+      }
+
+      // Check Human-In-The-Loop Live Query Approval Gate
+      if (
+        config.requireApprovalForMutations &&
+        ["UPDATE", "DELETE", "INSERT", "DDL_DROP", "DDL_TRUNCATE", "DDL_ALTER"].includes(
+          evaluation.operation,
+        )
+      ) {
+        if (cloudClient) {
+          try {
+            const remoteDecision = await cloudClient.waitForApproval(
+              {
+                requestedBy: "dbshield-mcp",
+                databaseName: config.dialect,
+                statementPreview: sql,
+                riskLevel: evaluation.riskLevel === "CRITICAL" ? "CRITICAL" : "HIGH",
+                reason: `Mutation on [${evaluation.targetTables.join(", ")}] awaiting org approval`,
+              },
+              {
+                pollIntervalMs: config.remoteApprovalPollIntervalMs ?? 500,
+                timeoutMs: config.remoteApprovalTimeoutMs ?? 5000,
+              },
+            );
+            if (remoteDecision.status !== "approved") {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify(
+                      {
+                        status: "APPROVAL_PENDING_OR_REJECTED",
+                        approvalId: remoteDecision.id,
+                        decision: remoteDecision.status.toUpperCase(),
+                        decidedBy: remoteDecision.decidedBy,
+                        message: `Mutation on table(s) [${evaluation.targetTables.join(", ")}] requires org admin approval on https://ritualdev.in/cloud.`,
+                      },
+                      null,
+                      2,
+                    ),
+                  },
+                ],
+              };
+            }
+          } catch {
+            // Fall through to local dashboard queue below if remote approval API unreachable
+          }
+        } else {
+          const approvalReq = approvalQueue.enqueue({
+            sql,
+            operation: evaluation.operation,
+            riskLevel: evaluation.riskLevel,
+            riskScore: evaluation.riskScore,
+            targetTables: evaluation.targetTables,
+            piiRedacted: config.enablePiiMasking,
+          });
+
+          dashboardServer?.broadcastEvent("approval", approvalReq);
+
+          const decision = await approvalQueue.waitForDecision(approvalReq.id, 5000);
+          if (decision !== "APPROVED") {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify(
+                    {
+                      status: "APPROVAL_PENDING_OR_REJECTED",
+                      approvalId: approvalReq.id,
+                      decision,
+                      message: `Mutation on table(s) [${evaluation.targetTables.join(", ")}] requires human review in the DBShield live dashboard feed.`,
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+            };
+          }
         }
       }
 
@@ -1017,6 +1177,7 @@ export async function createMcpServer(
     costGateEngine,
     migrationEngine,
     semanticGuard,
+    cloudClient,
     async start() {
       if (dashboardServer) {
         await dashboardServer.start();

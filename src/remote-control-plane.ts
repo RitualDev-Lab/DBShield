@@ -4,10 +4,43 @@
  * destructive-SQL approval requests via https://shield.ritualdev.in.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { DBShieldConfig } from "./types/index.js";
+
 export interface DbShieldCloudConfig {
   orgId: string;
   token: string;
   endpoint?: string;
+}
+
+export interface MdmEnrollmentRecord {
+  orgId?: string;
+  org?: string;
+  token?: string;
+  endpoint?: string;
+}
+
+export function getMdmEnrollmentPath(): string {
+  if (process.env.RITUALDEV_MDM_PATH) {
+    return process.env.RITUALDEV_MDM_PATH;
+  }
+  if (process.platform === "win32") {
+    const programData = process.env.ProgramData || "C:\\ProgramData";
+    return join(programData, "RitualDev", "enroll.json");
+  }
+  return "/etc/ritualdev/enroll.json";
+}
+
+function readJsonCredFile(filePath: string): MdmEnrollmentRecord | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    const raw = readFileSync(filePath, "utf8");
+    return JSON.parse(raw) as MdmEnrollmentRecord;
+  } catch {
+    return null;
+  }
 }
 
 export interface RemoteDbShieldPolicy {
@@ -39,21 +72,93 @@ export interface RemoteApprovalStatus {
 export function loadDbShieldCloudConfig(
   overrides?: Partial<DbShieldCloudConfig>,
 ): DbShieldCloudConfig | null {
-  const orgId =
+  const envOrg =
     overrides?.orgId || process.env.DBSHIELD_ORG_ID || process.env.AGENTSHIELD_ORG_ID || "";
-  const token =
-    overrides?.token || process.env.DBSHIELD_TOKEN || process.env.AGENTSHIELD_TOKEN || "";
-  const endpoint =
+  const envToken =
+    overrides?.token ||
+    process.env.DBSHIELD_TOKEN ||
+    process.env.AGENTSHIELD_TOKEN ||
+    process.env.AGENTSHIELD_API_KEY ||
+    "";
+  const envEndpoint =
     overrides?.endpoint ||
     process.env.DBSHIELD_CONTROL_PLANE_URL ||
-    process.env.AGENTSHIELD_ENDPOINT ||
-    "https://shield.ritualdev.in";
-  if (!orgId.trim() || !token.trim()) return null;
-  return {
-    orgId: orgId.trim(),
-    token: token.trim(),
-    endpoint: endpoint.replace(/\/$/, ""),
+    process.env.AGENTSHIELD_ENDPOINT;
+
+  if (envOrg.trim() && envToken.trim()) {
+    return {
+      orgId: envOrg.trim(),
+      token: envToken.trim(),
+      endpoint: (envEndpoint || "https://shield.ritualdev.in").replace(/\/$/, ""),
+    };
+  }
+
+  // User-level AgentShield credentials fallback (~/.agentshield/credentials.json)
+  const userCreds = readJsonCredFile(join(homedir(), ".agentshield", "credentials.json"));
+  const userOrg = userCreds?.orgId || userCreds?.org || "";
+  const userTok = userCreds?.token || "";
+  if (userOrg.trim() && userTok.trim()) {
+    return {
+      orgId: userOrg.trim(),
+      token: userTok.trim(),
+      endpoint: (envEndpoint || userCreds?.endpoint || "https://shield.ritualdev.in").replace(
+        /\/$/,
+        "",
+      ),
+    };
+  }
+
+  // System-wide MDM enrollment fallback (/etc/ritualdev/enroll.json or %ProgramData%\RitualDev\enroll.json)
+  const mdmCreds = readJsonCredFile(getMdmEnrollmentPath());
+  const mdmOrg = mdmCreds?.orgId || mdmCreds?.org || "";
+  const mdmTok = mdmCreds?.token || "";
+  if (mdmOrg.trim() && mdmTok.trim()) {
+    return {
+      orgId: mdmOrg.trim(),
+      token: mdmTok.trim(),
+      endpoint: (envEndpoint || mdmCreds?.endpoint || "https://shield.ritualdev.in").replace(
+        /\/$/,
+        "",
+      ),
+    };
+  }
+
+  return null;
+}
+
+export function applyRemotePolicyToConfig(
+  baseConfig: DBShieldConfig,
+  policy: RemoteDbShieldPolicy,
+): DBShieldConfig {
+  const mappedTier: DBShieldConfig["safetyTier"] =
+    policy.safetyTier === "MODERATE" ? "BALANCED" : policy.safetyTier;
+  const blockedOps = Array.isArray(policy.blockedOperations)
+    ? policy.blockedOperations.map((s) => s.toUpperCase())
+    : [];
+  const blocksDestructiveDdl =
+    blockedOps.includes("DROP") || blockedOps.includes("TRUNCATE") || blockedOps.includes("ALTER");
+
+  const next: DBShieldConfig = {
+    ...baseConfig,
+    safetyTier: mappedTier,
+    blockedOperations: blockedOps,
+    protectedTables: Array.isArray(policy.protectedTables) ? policy.protectedTables : [],
+    maxRowsPerRead:
+      typeof policy.maxRowsUnfiltered === "number" && policy.maxRowsUnfiltered > 0
+        ? Math.min(baseConfig.maxRowsPerRead, policy.maxRowsUnfiltered)
+        : baseConfig.maxRowsPerRead,
+    allowDestructiveDDL: blocksDestructiveDdl ? false : baseConfig.allowDestructiveDDL,
+    requireApprovalForMutations: Boolean(policy.requireApprovalForDdl),
   };
+
+  if (mappedTier === "STRICT") {
+    next.maxRowsPerMutation = Math.min(next.maxRowsPerMutation, 1);
+    next.blockUnindexedSeqScan = true;
+    next.enforceConcurrentIndexCreation = true;
+    next.requireIntentForSensitiveColumns = true;
+  }
+
+  return next;
 }
 
 export class DbShieldCloudClient {
@@ -160,5 +265,72 @@ export class DbShieldCloudClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  public async waitForApproval(
+    input: RemoteApprovalSubmission,
+    options: { pollIntervalMs?: number; timeoutMs?: number } = {},
+  ): Promise<RemoteApprovalStatus> {
+    const submitted = await this.submitApproval(input);
+    const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 500);
+    const timeoutMs = Math.max(pollIntervalMs, options.timeoutMs ?? 15000);
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      const current = await this.getApprovalStatus(submitted.id);
+      if (current.status === "approved" || current.status === "rejected") {
+        return current;
+      }
+      await new Promise((r) =>
+        setTimeout(r, Math.min(pollIntervalMs, Math.max(10, deadline - Date.now()))),
+      );
+    }
+
+    return {
+      id: submitted.id,
+      status: "pending",
+      expiresAt: submitted.expiresAt,
+    };
+  }
+}
+
+export async function syncDbShieldCloudPolicy(
+  baseConfig: DBShieldConfig,
+  overrides?: Partial<DbShieldCloudConfig>,
+  timeoutMs = 2500,
+): Promise<{
+  config: DBShieldConfig;
+  cloudClient: DbShieldCloudClient | null;
+  remotePolicy: RemoteDbShieldPolicy | null;
+  syncError?: string;
+}> {
+  if (
+    baseConfig.airGapped ||
+    process.env.DBSHIELD_AIR_GAPPED === "1" ||
+    process.env.RITUAL_AIR_GAPPED === "1"
+  ) {
+    return { config: baseConfig, cloudClient: null, remotePolicy: null };
+  }
+
+  const cloudCfg = loadDbShieldCloudConfig(overrides);
+  if (!cloudCfg) {
+    return { config: baseConfig, cloudClient: null, remotePolicy: null };
+  }
+
+  const cloudClient = new DbShieldCloudClient(cloudCfg);
+  try {
+    const remotePolicy = await cloudClient.fetchPolicy(timeoutMs);
+    return {
+      config: applyRemotePolicyToConfig(baseConfig, remotePolicy),
+      cloudClient,
+      remotePolicy,
+    };
+  } catch (err) {
+    return {
+      config: baseConfig,
+      cloudClient,
+      remotePolicy: null,
+      syncError: err instanceof Error ? err.message : String(err),
+    };
   }
 }

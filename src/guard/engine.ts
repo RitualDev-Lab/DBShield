@@ -204,6 +204,54 @@ export class SqlGuardEngine {
       }
     }
 
+    // Evaluate org-wide blockedOperations & protectedTables (when pushed from cloud control plane)
+    const blockedOps = new Set((this.config.blockedOperations || []).map((s) => s.toUpperCase()));
+    if (blockedOps.size > 0) {
+      const isNoWhereDelete = op === "DELETE" && evaluateWhereClause(ast.where).isTautology;
+      const isNoWhereUpdate = op === "UPDATE" && evaluateWhereClause(ast.where).isTautology;
+      const matchedBlockedOp =
+        (op === "DDL_DROP" && blockedOps.has("DROP")) ||
+        (op === "DDL_TRUNCATE" && blockedOps.has("TRUNCATE")) ||
+        (op === "DDL_ALTER" && blockedOps.has("ALTER")) ||
+        (isNoWhereDelete && blockedOps.has("DELETE_NO_WHERE")) ||
+        (isNoWhereUpdate && blockedOps.has("UPDATE_NO_WHERE"));
+      if (matchedBlockedOp) {
+        riskScore = 95;
+        violations.push({
+          code: "ORG_POLICY_BLOCKED_OPERATION",
+          message: `Operation '${op}' on [${targetTables.join(", ")}] is blocked by organization cloud policy.`,
+          severity: "CRITICAL",
+          suggestion: "Request temporary exception or approval via https://ritualdev.in/cloud.",
+        });
+      }
+    }
+
+    const protectedSet = new Set(
+      (this.config.protectedTables || []).map((t) => t.toLowerCase().trim()).filter(Boolean),
+    );
+    if (
+      protectedSet.size > 0 &&
+      op !== "SELECT" &&
+      targetTables.some((tbl) => protectedSet.has(tbl.toLowerCase()))
+    ) {
+      const hitTables = targetTables.filter((tbl) => protectedSet.has(tbl.toLowerCase()));
+      riskScore = Math.max(riskScore, 75);
+      if (this.config.safetyTier === "STRICT") {
+        requiresDryRun = true;
+      }
+      warnings.push(
+        `Statement targets organization-protected table(s): [${hitTables.join(", ")}].`,
+      );
+      if (op.startsWith("DDL_")) {
+        violations.push({
+          code: "PROTECTED_TABLE_DDL_BLOCKED",
+          message: `Schema mutation (${op}) on protected table(s) [${hitTables.join(", ")}] is prohibited by org policy.`,
+          severity: "CRITICAL",
+          suggestion: "Submit an org approval request on https://ritualdev.in/cloud.",
+        });
+      }
+    }
+
     // Evaluate virtual schema masking & column RBAC
     if (this.virtualSchema.isEnabled()) {
       const rbacEval = this.virtualSchema.evaluateAccess(stmt.rawSql, this.config.dialect);

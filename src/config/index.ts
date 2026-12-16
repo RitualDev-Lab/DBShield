@@ -93,6 +93,10 @@ export const ConfigSchema = z.object({
   dashboardPort: z.number().int().positive().default(3100),
   dashboardHost: z.string().default("127.0.0.1"),
   requireApprovalForMutations: z.boolean().default(false),
+  blockedOperations: z.array(z.string()).optional(),
+  protectedTables: z.array(z.string()).optional(),
+  remoteApprovalTimeoutMs: z.number().int().positive().optional(),
+  remoteApprovalPollIntervalMs: z.number().int().positive().optional(),
 });
 
 export const DEFAULT_CONFIG: DBShieldConfig = {

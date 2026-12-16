@@ -7,6 +7,7 @@ import { rewriteSqlWithRls } from "../guard/rls.js";
 import { VirtualSchemaManager } from "../guard/virtual-schema.js";
 import { type MetricsRegistry, MetricsServer, getGlobalMetrics } from "../metrics/index.js";
 import { MigrationSafetyEngine } from "../migration/index.js";
+import { type DbShieldCloudClient, syncDbShieldCloudPolicy } from "../remote-control-plane.js";
 import { SemanticIntentGuard } from "../semantic/index.js";
 import type { DBShieldConfig } from "../types/index.js";
 import {
@@ -44,6 +45,7 @@ export interface PostgresWireProxyOptions {
   tenantId?: string;
   rlsColumn?: string;
   role?: string;
+  cloudClient?: DbShieldCloudClient | null;
   upstreamTls?:
     | boolean
     | {
@@ -79,6 +81,7 @@ export class PostgresWireProxy {
   private tenantId?: string;
   private rlsColumn?: string;
   private role?: string;
+  private cloudClient?: DbShieldCloudClient | null;
   private upstreamTls?: PostgresWireProxyOptions["upstreamTls"];
   private metricsServer: MetricsServer | null = null;
   private metricsRegistry: MetricsRegistry;
@@ -137,6 +140,7 @@ export class PostgresWireProxy {
     this.tenantId = options.tenantId;
     this.rlsColumn = options.rlsColumn;
     this.role = options.role;
+    this.cloudClient = options.cloudClient;
     this.upstreamTls = options.upstreamTls;
   }
 
@@ -148,6 +152,12 @@ export class PostgresWireProxy {
    * Start listening on TCP port for incoming PostgreSQL client connections.
    */
   public async start(): Promise<void> {
+    if (this.cloudClient === undefined) {
+      const synced = await syncDbShieldCloudPolicy(this.config);
+      this.config = synced.config;
+      this.cloudClient = synced.cloudClient;
+      this.sqlGuard.updateConfig(this.config);
+    }
     if (this.enableMetrics) {
       this.metricsServer = new MetricsServer({
         port: this.metricsPort,
@@ -545,6 +555,38 @@ export class PostgresWireProxy {
               operation: evaluation.operation,
               violations: evaluation.violations.map((v) => `${v.code}: ${v.message}`),
             });
+
+            if (this.cloudClient) {
+              void this.cloudClient
+                .recordAuditEvent({
+                  severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
+                  category: ruleCode,
+                  summary:
+                    primaryViolation?.message || `Blocked ${evaluation.operation} in wire proxy`,
+                  database: this.config.dialect,
+                  action: "blocked",
+                  agentId: "dbshield-wire-proxy",
+                })
+                .catch(() => {});
+
+              if (
+                this.config.requireApprovalForMutations &&
+                (evaluation.operation.startsWith("DDL") ||
+                  evaluation.operation === "DELETE" ||
+                  evaluation.operation === "UPDATE")
+              ) {
+                void this.cloudClient
+                  .submitApproval({
+                    requestedBy: "dbshield-wire-proxy",
+                    databaseName: this.config.dialect,
+                    statementPreview: sql,
+                    riskLevel: evaluation.riskLevel === "CRITICAL" ? "CRITICAL" : "HIGH",
+                    reason:
+                      primaryViolation?.message || "Blocked DDL/destructive SQL in wire proxy",
+                  })
+                  .catch(() => {});
+              }
+            }
 
             // Return native PostgreSQL ErrorResponse packet
             if (this.verbose) {

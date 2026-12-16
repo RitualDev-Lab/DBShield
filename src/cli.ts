@@ -14,6 +14,7 @@ import { DashboardServer } from "./dashboard/index.js";
 import { checkLicensed, getLicenseStatus } from "./enterprise-license.js";
 import { SqlGuardEngine } from "./guard/engine.js";
 import { PostgresWireProxy } from "./proxy/index.js";
+import { syncDbShieldCloudPolicy } from "./remote-control-plane.js";
 import { createMcpServer } from "./server/index.js";
 import { runTopMonitor } from "./top-monitor.js";
 
@@ -37,7 +38,8 @@ const HELP_TEXT = `
     report               Generate verifiable SOC 2 / ISO 27001 compliance audit report & PDF
     status               Inspect database connection and active security parameters
     benchmark            Run sub-millisecond wire-proxy latency benchmark
-    license status     Show offline license status (plan/seats/expiry; no network)
+    policy sync          Sync org guardrail policy from https://shield.ritualdev.in
+    license status       Show offline license status (plan/seats/expiry; no network)
     badge <tool-name>    Generate "Secured by DBShield" verified sponsor badge markdown / SVG
     upgrade [--tier]     View Team and Enterprise licensing & integration guide
     init                 Generate a default dbshield.config.json in the current directory
@@ -110,6 +112,39 @@ async function main() {
   }
 
   switch (command) {
+    case "policy": {
+      const subAction = args[1] || "sync";
+      if (subAction === "sync") {
+        const baseConfig = await loadConfig();
+        const synced = await syncDbShieldCloudPolicy(baseConfig);
+        if (!synced.cloudClient) {
+          console.error(
+            "❌ No DBShield cloud credentials found (checked env, ~/.agentshield/credentials.json, and MDM enroll.json).",
+          );
+          process.exit(1);
+        }
+        if (!synced.remotePolicy) {
+          console.error(
+            `❌ Failed syncing DBShield policy: ${synced.syncError || "Network error"}`,
+          );
+          process.exit(1);
+        }
+        console.log(`✅ Synced DBShield policy for org '${synced.remotePolicy.orgId}'`);
+        console.log(`   Safety Tier:      ${synced.config.safetyTier}`);
+        console.log(
+          `   Blocked Ops:      ${(synced.config.blockedOperations || []).join(", ") || "none"}`,
+        );
+        console.log(
+          `   Protected Tables: ${(synced.config.protectedTables || []).join(", ") || "none"}`,
+        );
+        console.log(`   Approval For DDL: ${Boolean(synced.config.requireApprovalForMutations)}`);
+        process.exit(0);
+      }
+      console.error(`Unknown policy action '${subAction}'. Usage: dbshield policy sync`);
+      process.exit(1);
+      break;
+    }
+
     case "license": {
       // `dbshield license status` — offline verification, no network.
       const status = getLicenseStatus();
@@ -393,7 +428,9 @@ Support & Inquiries:    support@ritualdev.in
     }
 
     case "proxy": {
-      const loadedConfig = await loadConfig();
+      const baseLoaded = await loadConfig();
+      const cloudSynced = await syncDbShieldCloudPolicy(baseLoaded);
+      const loadedConfig = cloudSynced.config;
       // `--tier STRICT|BALANCED|PERMISSIVE` overrides the configured safety
       // tier for this proxy run (e.g. `dbshield proxy --port 5433 --tier STRICT`).
       const tierIdx = args.indexOf("--tier");
@@ -458,6 +495,7 @@ Connect your ORMs or AI agents directly:
         metricsPort,
         metricsHost,
         config,
+        cloudClient: cloudSynced.cloudClient,
         verbose: true,
       });
 
@@ -473,7 +511,9 @@ Connect your ORMs or AI agents directly:
     }
 
     case "status": {
-      const config = await loadConfig();
+      const baseCfg = await loadConfig();
+      const synced = await syncDbShieldCloudPolicy(baseCfg);
+      const config = synced.config;
       console.log(`
 🛡️  DBShield Security Gateway Status
 ─────────────────────────────────────
@@ -481,6 +521,9 @@ Version:           v${VERSION}
 Dialect:           ${config.dialect}
 Storage Path:      ${config.storagePath || "N/A"}
 Safety Tier:       ${config.safetyTier}
+Cloud Sync:        ${synced.remotePolicy ? `CONNECTED (${synced.remotePolicy.orgId})` : "LOCAL / OFFLINE"}
+Blocked Ops:       ${(config.blockedOperations || []).join(", ") || "default"}
+Protected Tables:  ${(config.protectedTables || []).join(", ") || "none"}
 Max Mutation Rows: ${config.maxRowsPerMutation}
 PII Masking:       ${config.enablePiiMasking ? "ENABLED" : "DISABLED"}
 Destructive DDL:   ${config.allowDestructiveDDL ? "ALLOWED" : "BLOCKED"}
