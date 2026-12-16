@@ -18,7 +18,7 @@ import { syncDbShieldCloudPolicy } from "./remote-control-plane.js";
 import { createMcpServer } from "./server/index.js";
 import { runTopMonitor } from "./top-monitor.js";
 
-const VERSION = "0.2.4";
+const VERSION = "0.2.5";
 
 const HELP_TEXT = `
   🛡️  DBShield - Database Guardrail & Sandboxing MCP Server v${VERSION}

@@ -31,9 +31,10 @@ test("Audit Scanner - Detects destructive DDL and unconstrained mutations", asyn
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
-test("Top Monitor - Returns healthy snapshot with active isolation and shadow tokens", () => {
+test("Top Monitor - Returns healthy snapshot with active isolation and shadow tokens", async () => {
+  const pkg = JSON.parse(await fs.readFile(path.resolve("package.json"), "utf8"));
   const snapshot = getTopMonitorSnapshot("BALANCED");
-  assert.equal(snapshot.version, "0.2.4");
+  assert.equal(snapshot.version, pkg.version);
   assert.equal(snapshot.safetyTier, "BALANCED");
   assert.equal(snapshot.proxyListenPort, 5433);
   assert.ok(snapshot.activeSessions.length > 0);
