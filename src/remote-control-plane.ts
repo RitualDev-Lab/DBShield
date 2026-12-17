@@ -5,7 +5,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { arch, homedir, hostname, platform } from "node:os";
 import { join } from "node:path";
 import type { DBShieldConfig } from "./types/index.js";
 
@@ -280,6 +280,51 @@ export class DbShieldCloudClient {
     }
   }
 
+  public async reportDiagnostic(
+    event: {
+      errorCode: string;
+      summary: string;
+      severity?: "info" | "warning" | "error" | "critical";
+      cliVersion?: string;
+      details?: Record<string, unknown>;
+    },
+    timeoutMs = 8000,
+  ): Promise<boolean> {
+    if (process.env.DBSHIELD_AIR_GAPPED === "1" || process.env.RITUAL_AIR_GAPPED === "1") {
+      return false;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const host = hostname() || "unknown-host";
+    try {
+      const res = await fetch(`${this.cfg.endpoint}/api/v1/telemetry/diagnostics`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({
+          agentId: host
+            .toLowerCase()
+            .replace(/[^a-z0-9._-]/g, "-")
+            .slice(0, 80),
+          hostname: host,
+          product: "dbshield",
+          osPlatform: platform(),
+          arch: arch(),
+          cliVersion: event.cliVersion || "0.2.6",
+          severity: event.severity || "error",
+          errorCode: event.errorCode,
+          summary: event.summary,
+          details: event.details || {},
+        }),
+        signal: ctrl.signal,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   public async recordAuditEvent(
     event: {
       severity?: "critical" | "high" | "medium" | "low";
@@ -366,11 +411,17 @@ export async function syncDbShieldCloudPolicy(
       remotePolicy,
     };
   } catch (err) {
+    const syncError = err instanceof Error ? err.message : String(err);
+    await cloudClient.reportDiagnostic({
+      errorCode: "DBSHIELD_POLICY_SYNC_FAILED",
+      summary: syncError,
+      severity: "error",
+    });
     return {
       config: baseConfig,
       cloudClient,
       remotePolicy: null,
-      syncError: err instanceof Error ? err.message : String(err),
+      syncError,
     };
   }
 }

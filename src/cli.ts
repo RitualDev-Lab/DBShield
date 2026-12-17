@@ -8,6 +8,7 @@ import {
   installAntigravity,
   installClaude,
   installCursor,
+  installFleetForUserHomes,
   installWindsurf,
 } from "./configurator/index.js";
 import { DashboardServer } from "./dashboard/index.js";
@@ -39,6 +40,7 @@ const HELP_TEXT = `
     status               Inspect database connection and active security parameters
     benchmark            Run sub-millisecond wire-proxy latency benchmark
     policy sync          Sync org guardrail policy from https://shield.ritualdev.in
+    fleet-enroll         Auto-discover AI IDEs across user profiles, wire DBShield & sync policy
     license status       Show offline license status (plan/seats/expiry; no network)
     badge <tool-name>    Generate "Secured by DBShield" verified sponsor badge markdown / SVG
     upgrade [--tier]     View Team and Enterprise licensing & integration guide
@@ -142,6 +144,43 @@ async function main() {
       }
       console.error(`Unknown policy action '${subAction}'. Usage: dbshield policy sync`);
       process.exit(1);
+      break;
+    }
+
+    case "fleet-enroll": {
+      const baseConfig = await loadConfig();
+      const allUsers = args.includes("--all-users");
+      const dryRun = args.includes("--dry-run");
+      const synced = await syncDbShieldCloudPolicy(baseConfig);
+      const fleet = await installFleetForUserHomes({ allUsers, dryRun });
+      const errTargets = fleet.targets.filter((t) => t.status === "error");
+      if (!dryRun && synced.cloudClient && errTargets.length > 0) {
+        await synced.cloudClient.reportDiagnostic({
+          errorCode: "DBSHIELD_FLEET_WIRING_ERROR",
+          summary: `Failed configuring ${errTargets.length} DBShield IDE target(s)`,
+          severity: "warning",
+          details: { errors: errTargets.map((t) => `${t.clientId}:${t.detail}`) },
+        });
+      }
+      const report = {
+        version: VERSION,
+        orgId: synced.remotePolicy?.orgId || null,
+        policySynced: Boolean(synced.remotePolicy),
+        syncError: synced.syncError || null,
+        ...fleet,
+      };
+      if (args.includes("--json")) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(
+          `🛡️  [DBShield Fleet Enroll] policy=${report.policySynced ? `OK (${report.orgId})` : report.syncError || "local"}, profiles=${report.userHomesScanned.length}, wired=${report.targets.length}`,
+        );
+        for (const t of report.targets) {
+          console.log(
+            `  • [${t.status.toUpperCase()}] ${t.clientName} (${t.userProfile}): ${t.detail}`,
+          );
+        }
+      }
       break;
     }
 
