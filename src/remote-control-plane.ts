@@ -220,7 +220,7 @@ export class DbShieldCloudClient {
     };
   }
 
-  public async fetchPolicy(timeoutMs = 3500): Promise<RemoteDbShieldPolicy> {
+  public async fetchPolicy(timeoutMs = 10000): Promise<RemoteDbShieldPolicy> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -237,7 +237,7 @@ export class DbShieldCloudClient {
 
   public async submitApproval(
     input: RemoteApprovalSubmission,
-    timeoutMs = 3500,
+    timeoutMs = 10000,
   ): Promise<{ id: string; status: "pending"; expiresAt: string }> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -257,7 +257,7 @@ export class DbShieldCloudClient {
 
   public async getApprovalStatus(
     approvalId: string,
-    timeoutMs = 3500,
+    timeoutMs = 10000,
   ): Promise<RemoteApprovalStatus> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -289,7 +289,7 @@ export class DbShieldCloudClient {
       action?: string;
       agentId?: string;
     },
-    timeoutMs = 3500,
+    timeoutMs = 10000,
   ): Promise<{ id: string; r2Key: string }> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -337,7 +337,7 @@ export class DbShieldCloudClient {
 export async function syncDbShieldCloudPolicy(
   baseConfig: DBShieldConfig,
   overrides?: Partial<DbShieldCloudConfig>,
-  timeoutMs = 2500,
+  timeoutMs = 10000,
 ): Promise<{
   config: DBShieldConfig;
   cloudClient: DbShieldCloudClient | null;

@@ -115,7 +115,14 @@ test("Phase 5 (B3): AuditLogger - Persists sanitized SQL and violations to disk 
   }
 });
 
-test("Phase 5 (B3): MCP Server - db_audit_log and database error path expose zero unredacted PII", async () => {
+test("Phase 5 (B3): MCP Server - db_audit_log and database error path expose zero unredacted PII", async (t) => {
+  const prevAirGapped = process.env.DBSHIELD_AIR_GAPPED;
+  process.env.DBSHIELD_AIR_GAPPED = "1";
+  t.after(() => {
+    if (prevAirGapped === undefined) Reflect.deleteProperty(process.env, "DBSHIELD_AIR_GAPPED");
+    else process.env.DBSHIELD_AIR_GAPPED = prevAirGapped;
+  });
+
   const instance = await createMcpServer({
     storagePath: ":memory:",
     safetyTier: "BALANCED",

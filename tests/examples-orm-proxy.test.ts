@@ -239,7 +239,7 @@ test("Examples - CLI `proxy --port <p> --tier STRICT` applies STRICT and blocks 
     ],
     {
       cwd: path.resolve("."),
-      env: { ...process.env, DBSHIELD_SAFETY_TIER: "BALANCED" },
+      env: { ...process.env, DBSHIELD_SAFETY_TIER: "BALANCED", DBSHIELD_AIR_GAPPED: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );

@@ -1,6 +1,6 @@
 {
   "name": "@ritualdev-lab/dbshield",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "mcpName": "io.github.RitualDev-Lab/dbshield",
   "description": "SQL guardrail & shadow-DB MCP proxy blocking destructive AI-agent queries (Postgres, MySQL, SQLite).",
   "type": "module",
