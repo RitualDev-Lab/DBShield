@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-16
+
+### Fixed
+- **Dual-Stack Control Plane Timeouts (`src/remote-control-plane.ts`)**: Raised default `syncDbShieldCloudPolicy` and `DbShieldCloudClient` (`fetchPolicy`, `submitApproval`, `getApprovalStatus`, `recordAuditEvent`) timeouts from `2500`/`3500 ms` to `10000 ms` for reliable sync over dual-stack IPv6 fallback networks.
+
 ## [0.2.5] - 2026-12-16
 
 ### Added
