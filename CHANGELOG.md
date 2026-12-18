@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-18
+
+### Added
+- **Multi-Dialect SQL & Polyglot Database Static Audit (`src/audit-scanner.ts`)**: Expanded `dbshield audit` across multi-dialect SQL (`Postgres`, `MySQL`, `SQLite`, `Oracle`, `MSSQL`, `Db2`, `SAP HANA`, `Aurora`, `CockroachDB`, `Spanner`, `TiDB`, `YugabyteDB`, `ClickHouse`, `Snowflake`, `BigQuery`, `Databricks`, `TimescaleDB`, `pgvector`), Cassandra/ScyllaDB (`.cql`), Couchbase (`.n1ql`), Neo4j (`.cypher`), ArangoDB (`.aql`), TigerGraph (`.gsql`), Redis/Valkey/Memcached (`.redis`/`.txt`), MongoDB/DocumentDB/Firestore (`.js`/`.ts`), Vector DBs (`.py`), Search Engines, and Cloud CLI scripts — accurately classifying `DESTRUCTIVE_DDL`, `PRIVILEGE_ESCALATION`, `GUARDRAIL_BYPASS`, `LOCK_HAZARD`, `TAUTOLOGY`, and `UNCONSTRAINED_MUTATION` without false-flagging benign vendor reads/DDL.
+
 ## [0.2.8] - 2026-12-18
 
 ### Fixed
