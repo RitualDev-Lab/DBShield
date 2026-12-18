@@ -109,15 +109,14 @@ export async function runAuditScan(targetPath: string): Promise<AuditReport> {
             recommendation:
               "Adding NOT NULL column without DEFAULT requires an exclusive table rewrite lock. Provide a DEFAULT or add NULL first.",
           });
+          continue;
         }
 
-        // Check 3: Run through SqlGuardEngine
+        // Check 3: Run through SqlGuardEngine (only flag concrete violations, not STRICT dry-run gates on seed INSERTs or safe ALTERs)
         try {
           const check = guard.evaluate(stmt);
-          if (!check.allowed) {
-            const reason =
-              check.violations.map((v) => v.message).join("; ") ||
-              "Query violates security guardrail";
+          if (!check.allowed && check.violations.length > 0) {
+            const reason = check.violations.map((v) => v.message).join("; ");
             const isTautology =
               /\bWHERE\s+['"]?1['"]?\s*=\s*['"]?1['"]?/i.test(stmt) ||
               /\bWHERE\s+true\b/i.test(stmt) ||
