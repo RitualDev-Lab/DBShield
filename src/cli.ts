@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import dns from "node:dns";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createDatabaseAdapter } from "./adapters/index.js";
 import { runAuditScan } from "./audit-scanner.js";
 import { ComplianceReporter } from "./compliance/reporter.js";
 import { loadConfig } from "./config/index.js";
@@ -19,7 +21,14 @@ import { syncDbShieldCloudPolicy } from "./remote-control-plane.js";
 import { createMcpServer } from "./server/index.js";
 import { runTopMonitor } from "./top-monitor.js";
 
-const VERSION = "0.2.7";
+const VERSION = "0.2.8";
+
+try {
+  // Prefer IPv4 on dual-stack hosts (notably Windows) so control-plane fetches do not stall on broken IPv6 routes.
+  dns.setDefaultResultOrder("ipv4first");
+} catch {
+  // Ignore on runtimes where dns.setDefaultResultOrder is unavailable.
+}
 
 const HELP_TEXT = `
   🛡️  DBShield - Database Guardrail & Sandboxing MCP Server v${VERSION}
@@ -181,6 +190,7 @@ async function main() {
           );
         }
       }
+      process.exit(0);
       break;
     }
 
@@ -255,6 +265,7 @@ Compliance:     ${report.score}% (${passedControls}/${report.proofs.length} cont
 Output File:    ${path.resolve(outputPath)}
 Verification:   HMAC-SHA256 Cryptographically Sealed
 `);
+      process.exit(0);
       break;
     }
 
@@ -567,13 +578,18 @@ Max Mutation Rows: ${config.maxRowsPerMutation}
 PII Masking:       ${config.enablePiiMasking ? "ENABLED" : "DISABLED"}
 Destructive DDL:   ${config.allowDestructiveDDL ? "ALLOWED" : "BLOCKED"}
 `);
-      const serverInstance = await createMcpServer();
-      const schemas = await serverInstance.adapter.getSchema();
-      console.log(`Detected Tables (${schemas.length}):`);
-      for (const t of schemas) {
-        console.log(`  - ${t.tableName} (${t.columns.length} columns)`);
+      const adapter = createDatabaseAdapter(config);
+      await adapter.connect();
+      try {
+        const schemas = await adapter.getSchema();
+        console.log(`Detected Tables (${schemas.length}):`);
+        for (const t of schemas) {
+          console.log(`  - ${t.tableName} (${t.columns.length} columns)`);
+        }
+      } finally {
+        await adapter.disconnect();
       }
-      await serverInstance.adapter.disconnect();
+      process.exit(0);
       break;
     }
 
@@ -591,6 +607,7 @@ Destructive DDL:   ${config.allowDestructiveDDL ? "ALLOWED" : "BLOCKED"}
       };
       await fs.writeFile(configPath, JSON.stringify(starterConfig, null, 2), "utf8");
       console.log(`✅ Created dbshield.config.json at ${configPath}`);
+      process.exit(0);
       break;
     }
 

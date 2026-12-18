@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-18
+
+### Fixed
+- **Clean CLI Exit & Single Cloud Sync in `status` (`src/cli.ts`)**: `dbshield status` now inspects schemas directly with `createDatabaseAdapter` and exits cleanly without instantiating a full MCP server or double-fetching remote policies.
+- **Dual-Stack Control Plane Reliability (`src/cli.ts`)**: Added `dns.setDefaultResultOrder("ipv4first")` at CLI startup so `policy sync`, `fleet-enroll`, `status`, and `proxy` avoid broken IPv6 route stalls on dual-stack hosts.
+- **Static Migration Audit Accuracy (`src/audit-scanner.ts`)**: Deduplicated `ALTER TABLE ... ADD COLUMN ... NOT NULL` hazards so `LOCK_HAZARD` does not double-report as `UNCONSTRAINED_MUTATION`, and stopped flagging benign migration `INSERT` statements that have zero rule violations.
+
 ## [0.2.7] - 2026-12-18
 
 ### Added
