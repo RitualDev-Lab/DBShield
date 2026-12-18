@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-18
+
+### Added
+- **Zero-Touch Fleet Enrollment & Silent Diagnostics (`src/configurator/index.ts`, `src/remote-control-plane.ts`, `src/cli.ts`)**: Added `installFleetForUserHomes` (`dbshield fleet-enroll`) for multi-user IDE wiring across Claude Code, Cursor, Windsurf, and Antigravity, plus `DbShieldCloudClient.reportDiagnostic` for silent fleet health reporting to `/api/v1/telemetry/diagnostics`.
+
 ## [0.2.6] - 2026-12-16
 
 ### Fixed

@@ -309,7 +309,7 @@ export class DbShieldCloudClient {
           product: "dbshield",
           osPlatform: platform(),
           arch: arch(),
-          cliVersion: event.cliVersion || "0.2.6",
+          cliVersion: event.cliVersion || "0.2.7",
           severity: event.severity || "error",
           errorCode: event.errorCode,
           summary: event.summary,
