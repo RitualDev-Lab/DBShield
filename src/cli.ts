@@ -21,7 +21,7 @@ import { syncDbShieldCloudPolicy } from "./remote-control-plane.js";
 import { createMcpServer } from "./server/index.js";
 import { runTopMonitor } from "./top-monitor.js";
 
-const VERSION = "0.2.9";
+const VERSION = "0.2.10";
 
 try {
   // Prefer IPv4 on dual-stack hosts (notably Windows) so control-plane fetches do not stall on broken IPv6 routes.
