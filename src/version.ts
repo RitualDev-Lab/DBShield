@@ -7,7 +7,7 @@ let cachedVersion: string | null = null;
 /**
  * Reads and caches the package version from package.json once per process.
  */
-export function getPackageVersion(fallback = "0.2.4"): string {
+export function getPackageVersion(fallback = "0.2.10"): string {
   if (cachedVersion !== null) {
     return cachedVersion;
   }

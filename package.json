@@ -1,11 +1,62 @@
 {
   "name": "@ritualdev-lab/dbshield",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "mcpName": "io.github.RitualDev-Lab/dbshield",
   "description": "SQL guardrail & shadow-DB MCP proxy blocking destructive AI-agent queries (Postgres, MySQL, SQLite).",
   "type": "module",
+  "sideEffects": false,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/sdk.d.ts",
+      "import": "./dist/sdk.js"
+    },
+    "./guard": {
+      "types": "./dist/guard/index.d.ts",
+      "import": "./dist/guard/index.js"
+    },
+    "./pii": {
+      "types": "./dist/pii/index.d.ts",
+      "import": "./dist/pii/index.js"
+    },
+    "./audit": {
+      "types": "./dist/audit-scanner.d.ts",
+      "import": "./dist/audit-scanner.js"
+    },
+    "./ledger": {
+      "types": "./dist/audit/index.d.ts",
+      "import": "./dist/audit/index.js"
+    },
+    "./sandbox": {
+      "types": "./dist/sandbox/index.d.ts",
+      "import": "./dist/sandbox/index.js"
+    },
+    "./proxy": {
+      "types": "./dist/proxy/index.d.ts",
+      "import": "./dist/proxy/index.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters/index.d.ts",
+      "import": "./dist/adapters/index.js"
+    },
+    "./adapters/pg": {
+      "types": "./dist/adapters/postgres.d.ts",
+      "import": "./dist/adapters/postgres.js"
+    },
+    "./compliance": {
+      "types": "./dist/compliance/index.d.ts",
+      "import": "./dist/compliance/index.js"
+    },
+    "./cloud": {
+      "types": "./dist/remote-control-plane.d.ts",
+      "import": "./dist/remote-control-plane.js"
+    }
+  },
   "icon": "assets/logo.png",
   "bin": {
     "dbshield": "dist/cli.js",
@@ -23,7 +74,8 @@
     "THREAT_MODEL.md",
     "GUIDE.md",
     "ENTERPRISE_SLA.md",
-    "SOC2_ISO27001_COMPLIANCE.md"
+    "SOC2_ISO27001_COMPLIANCE.md",
+    "docs/api.md"
   ],
   "publishConfig": {
     "access": "public",

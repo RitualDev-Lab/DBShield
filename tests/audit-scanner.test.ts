@@ -71,8 +71,9 @@ test("CLI status - exits cleanly with exit code 0 in air-gapped SQLite mode", as
       [cliPath, "status", "--air-gapped", "--dialect", "sqlite", "--storage", dbPath],
       { cwd: tmpDir, timeout: 10_000 },
     );
+    const pkg = JSON.parse(await fs.readFile(path.resolve(process.cwd(), "package.json"), "utf8"));
     assert.match(stdout, /DBShield Security Gateway Status/);
-    assert.match(stdout, /Version:\s+v0\.2\.9/);
+    assert.ok(stdout.includes(`Version:           v${pkg.version}`));
     assert.doesNotMatch(stderr, /Error|FATAL/i);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
