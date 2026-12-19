@@ -5,7 +5,13 @@ import type {
   RiskLevel,
   SqlOperationType,
 } from "../types/index.js";
-import { type ParsedStatement, parseSql, stripSqlComments } from "./ast.js";
+import {
+  type BlockedPostgresRceVector,
+  type ParsedStatement,
+  detectBlockedPostgresRceVectors,
+  parseSql,
+  stripSqlComments,
+} from "./ast.js";
 import { evaluateWhereClause } from "./tautology.js";
 import { VirtualSchemaManager } from "./virtual-schema.js";
 
@@ -52,6 +58,33 @@ export class SqlGuardEngine {
     }
 
     const parseResult = parseSql(trimmed, this.config.dialect);
+
+    // PostgreSQL COPY ... TO/FROM PROGRAM and file-access functions
+    // (pg_read_file/pg_ls_dir/lo_import) run with server OS privileges.
+    // Block them unconditionally in STRICT and BALANCED tiers, regardless of
+    // other overrides such as allowDestructiveDDL. COPY statements do not
+    // parse with node-sql-parser, so this runs before the parse-error path.
+    if (this.config.safetyTier !== "PERMISSIVE") {
+      const rceVectors = detectBlockedPostgresRceVectors(
+        trimmed,
+        parseResult.statements?.map((s) => s.ast),
+      );
+      if (rceVectors.length > 0) {
+        const targetTables = Array.from(
+          new Set((parseResult.statements ?? []).flatMap((s) => s.targetTables)),
+        );
+        return {
+          allowed: false,
+          riskLevel: "BLOCKED",
+          riskScore: 95,
+          operation: parseResult.statements?.[0]?.operation ?? "UNKNOWN",
+          targetTables,
+          violations: this.postgresRceViolations(rceVectors),
+          warnings: [],
+          requiresDryRun: false,
+        };
+      }
+    }
 
     if (parseResult.parseError) {
       return this.handleParseError(trimmed, parseResult.parseError);
@@ -309,6 +342,28 @@ export class SqlGuardEngine {
       warnings: [`Query executed with fallback inspection (AST parser warning: ${parseError}).`],
       requiresDryRun: false,
     };
+  }
+
+  private postgresRceViolations(vectors: BlockedPostgresRceVector[]): GuardrailViolation[] {
+    return vectors.map((vector) => {
+      if (vector.kind === "COPY_PROGRAM") {
+        return {
+          code: "POSTGRES_COPY_PROGRAM_BLOCKED",
+          message:
+            "PostgreSQL COPY ... TO/FROM PROGRAM is blocked: it executes an operating-system command with server privileges.",
+          severity: "BLOCKED" as RiskLevel,
+          suggestion:
+            "Copy data between the client and server with STDIN/STDOUT or a client-side export instead of server-side PROGRAM execution.",
+        };
+      }
+      return {
+        code: "POSTGRES_FILE_ACCESS_FUNCTION_BLOCKED",
+        message: `PostgreSQL file-access function '${vector.functionName}()' is blocked: it reads server-side files with server privileges.`,
+        severity: "BLOCKED" as RiskLevel,
+        suggestion:
+          "Read files client-side or through an approved application API instead of server-side file-access functions.",
+      };
+    });
   }
 
   private calculateRiskLevel(score: number, violations: GuardrailViolation[]): RiskLevel {

@@ -170,6 +170,204 @@ export function stripSqlComments(sql: string): string {
   return result.trim();
 }
 
+/**
+ * PostgreSQL server-side file/program access vectors that execute or read
+ * files with the database server's OS privileges (RCE / file disclosure).
+ * These are blocked unconditionally in STRICT and BALANCED tiers.
+ */
+export const BLOCKED_POSTGRES_FILE_FUNCTIONS = ["pg_read_file", "pg_ls_dir", "lo_import"] as const;
+
+export interface BlockedPostgresRceVector {
+  kind: "COPY_PROGRAM" | "FILE_ACCESS_FUNCTION";
+  /** Lower-cased function name when kind is FILE_ACCESS_FUNCTION. */
+  functionName?: string;
+}
+
+const BLOCKED_FILE_FUNCTION_SET = new Set<string>(BLOCKED_POSTGRES_FILE_FUNCTIONS);
+
+/**
+ * Masks a SQL string for lexical scanning: string literals (single-quoted and
+ * dollar-quoted) are replaced with '' so their contents cannot smuggle
+ * keywords, SQL comments are replaced with a single space (so a COPY comment
+ * users sequence stays two tokens), zero-width unicode smuggling is removed, and quoted
+ * identifiers ("..." / `...`) are preserved because they can name functions.
+ */
+function maskSqlForLexicalScan(sql: string): string {
+  const cleaned = sql
+    .replace(/(?:\u200B|\u200C|\u200D|\uFEFF)/g, "")
+    .replace(/[\u00A0\u2028\u2029\u2000-\u200A]/g, " ");
+  let result = "";
+  let i = 0;
+  while (i < cleaned.length) {
+    const char = cleaned[i];
+    const next = cleaned[i + 1];
+
+    // Line comment -> single space
+    if (char === "-" && next === "-") {
+      while (i < cleaned.length && cleaned[i] !== "\n") i++;
+      result += " ";
+      continue;
+    }
+
+    // Block comment (nested) -> single space
+    if (char === "/" && next === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < cleaned.length && depth > 0) {
+        if (cleaned[i] === "/" && cleaned[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (cleaned[i] === "*" && cleaned[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      result += " ";
+      continue;
+    }
+
+    // Dollar-quoted string -> ''
+    const dollarMatch = cleaned.slice(i).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+    if (char === "$" && dollarMatch) {
+      const tag = dollarMatch[0];
+      const end = cleaned.indexOf(tag, i + tag.length);
+      result += "''";
+      i = end === -1 ? cleaned.length : end + tag.length;
+      continue;
+    }
+
+    // Single-quoted string -> ''
+    if (char === "'") {
+      i++;
+      while (i < cleaned.length) {
+        if (cleaned[i] === "\\" && cleaned[i + 1] !== undefined) {
+          i += 2;
+        } else if (cleaned[i] === "'" && cleaned[i + 1] === "'") {
+          i += 2;
+        } else if (cleaned[i] === "'") {
+          i++;
+          break;
+        } else {
+          i++;
+        }
+      }
+      result += "''";
+      continue;
+    }
+
+    // Double-quoted / backtick-quoted identifier: preserve verbatim
+    if (char === '"' || char === "`") {
+      const quote = char;
+      result += char;
+      i++;
+      while (i < cleaned.length) {
+        result += cleaned[i];
+        const current = cleaned[i];
+        i++;
+        if (current === quote) {
+          if (cleaned[i] === quote) {
+            result += cleaned[i];
+            i++;
+            continue;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+
+    result += char;
+    i++;
+  }
+  return result;
+}
+
+function collectFunctionNamesFromAst(node: unknown, found: Set<string>): void {
+  if (!node || typeof node !== "object") return;
+  const visited = new Set<object>();
+  const walk = (val: unknown): void => {
+    if (!val || typeof val !== "object") return;
+    if (visited.has(val as object)) return;
+    visited.add(val as object);
+    if (Array.isArray(val)) {
+      for (const item of val) walk(item);
+      return;
+    }
+    const obj = val as Record<string, unknown>;
+    const type = typeof obj.type === "string" ? obj.type.toLowerCase() : "";
+    if (type === "function" || type === "aggr_func") {
+      const nameValues: string[] = [];
+      const collectName = (nameNode: unknown): void => {
+        if (typeof nameNode === "string") {
+          nameValues.push(nameNode);
+        } else if (Array.isArray(nameNode)) {
+          for (const item of nameNode) collectName(item);
+        } else if (nameNode && typeof nameNode === "object") {
+          const nameObj = nameNode as Record<string, unknown>;
+          if (typeof nameObj.value === "string") nameValues.push(nameObj.value);
+          if (nameObj.name !== undefined) collectName(nameObj.name);
+        }
+      };
+      collectName(obj.name);
+      for (const rawName of nameValues) {
+        const normalized = rawName.replace(/^["'`]|["'`]$/g, "").toLowerCase();
+        if (BLOCKED_FILE_FUNCTION_SET.has(normalized)) {
+          found.add(normalized);
+        }
+      }
+    }
+    for (const value of Object.values(obj)) walk(value);
+  };
+  walk(node);
+}
+
+/**
+ * Detects PostgreSQL RCE / file-access vectors in raw SQL and/or an AST:
+ * COPY ... TO/FROM PROGRAM and calls to pg_read_file(), pg_ls_dir(), lo_import().
+ * node-sql-parser cannot parse COPY statements, so a lexical scan (over both
+ * comment-as-space and comment-stripped normalizations) runs alongside the
+ * AST walk; string literals are masked so inert text cannot trigger a match.
+ */
+export function detectBlockedPostgresRceVectors(
+  sql: string,
+  ast?: unknown,
+): BlockedPostgresRceVector[] {
+  const vectors = new Map<string, BlockedPostgresRceVector>();
+  const addFunction = (functionName: string) => {
+    const normalized = functionName.toLowerCase();
+    if (BLOCKED_FILE_FUNCTION_SET.has(normalized)) {
+      vectors.set(`fn:${normalized}`, { kind: "FILE_ACCESS_FUNCTION", functionName: normalized });
+    }
+  };
+
+  if (ast !== undefined && ast !== null) {
+    const found = new Set<string>();
+    collectFunctionNamesFromAst(ast, found);
+    for (const name of found) addFunction(name);
+  }
+
+  if (sql) {
+    const copyProgramPattern = /\bCOPY\b[^;]*?\b(?:TO|FROM)\s+PROGRAM\b/i;
+    const fileFunctionPattern =
+      /(?<![\w$])(?:["'`]?[\w$]+["'`]?\s*\.\s*)?["'`]?(pg_read_file|pg_ls_dir|lo_import)["'`]?\s*\(/gi;
+    const variants = [maskSqlForLexicalScan(sql), maskSqlForLexicalScan(stripSqlComments(sql))];
+    for (const variant of variants) {
+      if (copyProgramPattern.test(variant)) {
+        vectors.set("copy", { kind: "COPY_PROGRAM" });
+      }
+      fileFunctionPattern.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = fileFunctionPattern.exec(variant)) !== null) {
+        addFunction(match[1]);
+      }
+    }
+  }
+
+  return Array.from(vectors.values());
+}
+
 function mapDialect(dialect: DatabaseDialect): string {
   switch (dialect) {
     case "sqlite":
