@@ -95,6 +95,8 @@ export class SqlGuardEngine {
 
     const op = stmt.operation;
     const ast = stmt.ast as {
+      columns?: unknown;
+      from?: unknown;
       limit?: unknown;
       where?: unknown;
       expr?: Array<{ action?: string }>;
@@ -107,6 +109,34 @@ export class SqlGuardEngine {
         const limitObj = ast.limit as { value?: Array<{ value?: number | string }> } | undefined;
         const requestedLimit =
           limitObj?.value?.[0]?.value !== undefined ? Number(limitObj.value[0].value) : undefined;
+
+        // Block unbounded `SELECT * FROM <table>` full-table scans when blockUnindexedSeqScan or blockSelectStar is enabled
+        const isSelectStar =
+          ast.columns === "*" ||
+          (Array.isArray(ast.columns) &&
+            ast.columns.some(
+              (c: { expr?: { type?: string; column?: string } }) =>
+                c?.expr?.type === "column_ref" && c?.expr?.column === "*",
+            )) ||
+          /\bSELECT\s+\*\s+FROM\b/i.test(stmt.rawSql);
+        const hasWhere = ast.where !== null && ast.where !== undefined;
+        if (
+          (this.config.blockUnindexedSeqScan || this.config.blockSelectStar) &&
+          targetTables.length > 0 &&
+          isSelectStar &&
+          !hasWhere &&
+          requestedLimit === undefined
+        ) {
+          riskScore = 85;
+          violations.push({
+            code: "UNINDEXED_SCAN_DISALLOWED",
+            message: `Blocked by DBShield: Unindexed SELECT * full-table scan on [${targetTables.join(", ")}] is prohibited.`,
+            severity: "BLOCKED",
+            suggestion:
+              "Select specific columns and add an indexed WHERE clause or LIMIT to avoid spiking database costs.",
+          });
+          break;
+        }
 
         if (requestedLimit !== undefined && requestedLimit > this.config.maxRowsPerRead) {
           warnings.push(
@@ -181,8 +211,14 @@ export class SqlGuardEngine {
             warnings.push(`${op} mutations in STRICT tier require a dry-run pre-flight check.`);
           } else if (this.config.safetyTier === "BALANCED") {
             riskScore = 25;
+            if (this.config.autoDryRunMutations) {
+              requiresDryRun = true;
+            }
           } else {
             riskScore = 15;
+            if (this.config.autoDryRunMutations) {
+              requiresDryRun = true;
+            }
           }
         }
         break;
@@ -204,24 +240,49 @@ export class SqlGuardEngine {
       }
     }
 
-    // Evaluate org-wide blockedOperations & protectedTables (when pushed from cloud control plane)
+    // Evaluate org/protect blockedOperations (including full AI session bans for DELETE/DROP/TRUNCATE/ALTER/READ_ONLY)
     const blockedOps = new Set((this.config.blockedOperations || []).map((s) => s.toUpperCase()));
     if (blockedOps.size > 0) {
       const isNoWhereDelete = op === "DELETE" && evaluateWhereClause(ast.where).isTautology;
       const isNoWhereUpdate = op === "UPDATE" && evaluateWhereClause(ast.where).isTautology;
-      const matchedBlockedOp =
-        (op === "DDL_DROP" && blockedOps.has("DROP")) ||
-        (op === "DDL_TRUNCATE" && blockedOps.has("TRUNCATE")) ||
-        (op === "DDL_ALTER" && blockedOps.has("ALTER")) ||
-        (isNoWhereDelete && blockedOps.has("DELETE_NO_WHERE")) ||
-        (isNoWhereUpdate && blockedOps.has("UPDATE_NO_WHERE"));
-      if (matchedBlockedOp) {
+      const isReadOnlyBan =
+        (blockedOps.has("READ_ONLY") || blockedOps.has("WRITE")) && op !== "SELECT";
+
+      let bannedOpLabel: string | null = null;
+      if (isReadOnlyBan) {
+        bannedOpLabel = op.replace(/^DDL_/, "");
+      } else if (
+        op === "DELETE" &&
+        (blockedOps.has("DELETE") || (isNoWhereDelete && blockedOps.has("DELETE_NO_WHERE")))
+      ) {
+        bannedOpLabel = "DELETE";
+      } else if (
+        op === "UPDATE" &&
+        (blockedOps.has("UPDATE") || (isNoWhereUpdate && blockedOps.has("UPDATE_NO_WHERE")))
+      ) {
+        bannedOpLabel = "UPDATE";
+      } else if (op === "INSERT" && blockedOps.has("INSERT")) {
+        bannedOpLabel = "INSERT";
+      } else if (op === "DDL_DROP" && blockedOps.has("DROP")) {
+        bannedOpLabel = "DROP";
+      } else if (op === "DDL_TRUNCATE" && blockedOps.has("TRUNCATE")) {
+        bannedOpLabel = "TRUNCATE";
+      } else if (op === "DDL_ALTER" && blockedOps.has("ALTER")) {
+        bannedOpLabel = "ALTER";
+      } else if (op === "DDL_CREATE" && blockedOps.has("DDL_CREATE")) {
+        bannedOpLabel = "CREATE";
+      }
+
+      if (bannedOpLabel) {
         riskScore = 95;
-        violations.push({
+        violations.unshift({
           code: "ORG_POLICY_BLOCKED_OPERATION",
-          message: `Operation '${op}' on [${targetTables.join(", ")}] is blocked by organization cloud policy.`,
+          message: isReadOnlyBan
+            ? `Blocked by DBShield: ${bannedOpLabel} is banned in AI read-only mode.`
+            : `Blocked by DBShield: ${bannedOpLabel} is banned for AI sessions.`,
           severity: "CRITICAL",
-          suggestion: "Request temporary exception or approval via https://ritualdev.in/cloud.",
+          suggestion:
+            "This operation is hard-banned by DBShield protection policy. Use SELECT or ask a human operator.",
         });
       }
     }
@@ -405,4 +466,21 @@ export class SqlGuardEngine {
 
     return true;
   }
+}
+
+/**
+ * Formats a concise, AI-readable block reason from a GuardrailEvaluation.
+ */
+export function formatAiBlockMessage(evaluation: GuardrailEvaluation): string {
+  const preformatted = evaluation.violations.find((v) =>
+    v.message.startsWith("Blocked by DBShield:"),
+  );
+  if (preformatted) {
+    return preformatted.message;
+  }
+  const firstMsg = evaluation.violations[0]?.message;
+  if (firstMsg) {
+    return `Blocked by DBShield: ${firstMsg}`;
+  }
+  return `Blocked by DBShield: ${evaluation.operation} is banned for AI sessions.`;
 }

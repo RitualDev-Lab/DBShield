@@ -9,11 +9,12 @@ import { loadConfig } from "../config/index.js";
 import { CostGateEngine } from "../cost/index.js";
 import { DashboardServer } from "../dashboard/server.js";
 import { QueryExplainer } from "../explain/index.js";
-import { SqlGuardEngine } from "../guard/index.js";
+import { SqlGuardEngine, formatAiBlockMessage } from "../guard/index.js";
 import { MigrationSafetyEngine } from "../migration/index.js";
 import { type PiiRedactionReport, PiiRedactor } from "../pii/index.js";
 import { type DbShieldCloudClient, syncDbShieldCloudPolicy } from "../remote-control-plane.js";
 import { DistributedSandboxEngine, SandboxEngine } from "../sandbox/index.js";
+import { recordDbShieldSaving } from "../savings-stats.js";
 import { SemanticIntentGuard } from "../semantic/index.js";
 import type { DBShieldConfig, DatabaseAdapter } from "../types/index.js";
 import { getPackageVersion } from "../version.js";
@@ -181,6 +182,10 @@ export async function createMcpServer(
       const evaluation = guardEngine.evaluate(sql);
 
       if (!evaluation.allowed) {
+        recordDbShieldSaving({
+          category: "destructive_sql_blocked",
+          summary: evaluation.violations[0]?.message || `Blocked ${evaluation.operation} via MCP`,
+        });
         await auditLogger.log({
           auditId: randomUUID(),
           timestamp: new Date().toISOString(),
@@ -257,6 +262,7 @@ export async function createMcpServer(
                     text: JSON.stringify(
                       {
                         status: "BLOCKED",
+                        message: formatAiBlockMessage(evaluation),
                         blockedBy: "DBShield AST Guardrail Engine",
                         riskLevel: evaluation.riskLevel,
                         riskScore: evaluation.riskScore,
@@ -284,6 +290,7 @@ export async function createMcpServer(
                   text: JSON.stringify(
                     {
                       status: "BLOCKED",
+                      message: formatAiBlockMessage(evaluation),
                       blockedBy: "DBShield AST Guardrail Engine",
                       riskLevel: evaluation.riskLevel,
                       riskScore: evaluation.riskScore,
@@ -311,6 +318,7 @@ export async function createMcpServer(
                 text: JSON.stringify(
                   {
                     status: "BLOCKED",
+                    message: formatAiBlockMessage(evaluation),
                     blockedBy: "DBShield AST Guardrail Engine",
                     riskLevel: evaluation.riskLevel,
                     riskScore: evaluation.riskScore,
@@ -603,6 +611,15 @@ export async function createMcpServer(
           finalRows = piiReport.sanitizedRows;
         }
 
+        const piiMaskedCount = piiReport?.totalFieldsRedacted || 0;
+        if (piiMaskedCount > 0) {
+          recordDbShieldSaving({
+            category: "pii_masked",
+            count: piiMaskedCount,
+            summary: `Masked ${piiMaskedCount} PII field(s) in MCP query output`,
+          });
+        }
+
         await auditLogger.log({
           auditId: result.auditId,
           timestamp: new Date().toISOString(),
@@ -670,6 +687,12 @@ export async function createMcpServer(
         const rawMessage = (err as Error).message;
         const sanitizedMessage = piiRedactor.redactErrorMessage(rawMessage);
         const isTimeout = rawMessage.includes("[QUERY_TIMEOUT_EXCEEDED]");
+        if (isTimeout) {
+          recordDbShieldSaving({
+            category: "runaway_query_killed",
+            summary: "Terminated slow MCP SQL query on timeout",
+          });
+        }
 
         await auditLogger.log({
           auditId: randomUUID(),

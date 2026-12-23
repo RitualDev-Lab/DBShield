@@ -20,3 +20,6 @@ export * from "./auth/index.js";
 export * from "./compliance/index.js";
 export * from "./enterprise-license.js";
 export * from "./remote-control-plane.js";
+export * from "./protect.js";
+export * from "./run.js";
+export * from "./savings-stats.js";

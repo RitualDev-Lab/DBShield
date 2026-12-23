@@ -380,6 +380,8 @@ describe("Phase 4 (DBShield): Checkpointed Audit, SIEM WAL/WORM, KMS, OTel & Wir
       listenPort: 0,
       upstreamPort: pgPort,
       upstreamTls: true,
+      enableMetrics: false,
+      cloudClient: null,
     });
     await pgProxy.start();
     const pgProxyPort = (

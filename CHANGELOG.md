@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+### Added
+- **Hard AI SQL Bans & Least-Privilege Role Generator (`dbshield protect`, `create-ai-role`) (`src/protect.ts`, `src/guard/engine.ts`, `src/cli.ts`)**: Bans `DELETE`, `DROP`, `TRUNCATE`, `ALTER` (or strict `--read-only`) for AI agent sessions, configures Claude/Cursor/Antigravity/Windsurf MCP servers, and generates/applies `ai_agent_safe` database roles for Postgres and MySQL.
+- **Zero-Config Auto-Wrapper & Live Kill Switches (`dbshield run -- <cmd>`) (`src/run.ts`, `src/proxy/server.ts`, `src/proxy/mysql-server.ts`)**: Spawns an ephemeral local wire proxy on port `0`, rewrites `DATABASE_URL` in child env, enforces rolled-back dry-run blast-radius checks (`appr_...` approval IDs), blocks unindexed `SELECT *` scans, enforces `maxRows` / `maxQueryMs` kill switches, and masks PII wire responses by default.
+- **Local Blocked & Saved ROI Ledger (`dbshield stats`) (`src/savings-stats.ts`)**: Persists destructive SQL bans, rows saved by dry-run rollback, runaway query kills, and masked PII fields in `~/.dbshield/savings-stats.json`, with `--sync` to `https://shield.ritualdev.in`.
+
+### Fixed
+- Fixed `PostgresWireProxy` frontend buffer repump loop, `Bind` dry-run evaluation, and non-PG mock frame fallback, and added `ipv4first` DNS ordering in `src/remote-control-plane.ts`.
+
 ## [0.2.9] - 2026-12-18
 
 ### Added

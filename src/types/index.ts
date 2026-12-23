@@ -328,6 +328,8 @@ export interface DBShieldConfig {
   warnEstimatedCost?: number; // Soft warning cost threshold (default 10000)
   maxEstimatedRows: number; // Maximum planner estimated rows scanned (default 100000 in BALANCED, 20000 in STRICT)
   warnEstimatedRows?: number; // Soft warning row scan threshold (default 20000)
+  autoDryRunMutations?: boolean;
+  blockSelectStar?: boolean;
   blockUnindexedSeqScan: boolean; // Disallows full table sequential scan (default true in STRICT, false in BALANCED)
   statementTimeoutMs: number; // Statement execution timeout in milliseconds (default 5000ms)
   enableMigrationGate: boolean; // Phase 3: Migration safety and schema drift gate (default true)

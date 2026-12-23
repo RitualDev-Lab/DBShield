@@ -202,6 +202,8 @@ test("PostgresWireProxy - End-to-end TCP interceptor workflow", async () => {
     listenHost: "127.0.0.1",
     upstreamHost: "127.0.0.1",
     upstreamPort,
+    enableMetrics: false,
+    cloudClient: null,
     config: {
       ...DEFAULT_CONFIG,
       safetyTier: "BALANCED",
