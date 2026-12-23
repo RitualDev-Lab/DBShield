@@ -408,6 +408,17 @@ export function encodePostgresQueryPacket(sql: string): Buffer {
 }
 
 /**
+ * Encode a PostgreSQL CommandComplete ('C') packet.
+ */
+export function encodeCommandComplete(tag: string): Buffer {
+  const tagBuf = Buffer.from(`${tag}\0`, "utf8");
+  const header = Buffer.alloc(5);
+  header.writeUInt8(0x43, 0); // 'C'
+  header.writeInt32BE(4 + tagBuf.length, 1);
+  return Buffer.concat([header, tagBuf]);
+}
+
+/**
  * Extract column names from a PostgreSQL Backend RowDescription ('T') packet.
  */
 export function parsePostgresRowDescription(frame: Buffer): string[] {

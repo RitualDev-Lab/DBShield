@@ -4,10 +4,18 @@
  * destructive-SQL approval requests via https://shield.ritualdev.in.
  */
 
+import { setDefaultResultOrder } from "node:dns";
 import { existsSync, readFileSync } from "node:fs";
 import { arch, homedir, hostname, platform } from "node:os";
 import { join } from "node:path";
 import type { DBShieldConfig } from "./types/index.js";
+
+try {
+  // Prefer IPv4 on dual-stack Windows/macOS hosts to avoid 10s+ happy-eyeballs timeouts
+  setDefaultResultOrder("ipv4first");
+} catch {
+  // Ignore on runtimes that disallow overriding DNS order
+}
 
 export interface DbShieldCloudConfig {
   orgId: string;

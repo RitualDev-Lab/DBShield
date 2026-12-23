@@ -80,7 +80,7 @@ export async function installWindsurf(): Promise<ConfiguratorResult> {
   return await patchMcpConfigFile(targetPath);
 }
 
-async function patchMcpConfigFile(
+export async function patchMcpConfigFile(
   targetPath: string,
   containerKey: "mcpServers" | "servers" = "mcpServers",
 ): Promise<ConfiguratorResult> {

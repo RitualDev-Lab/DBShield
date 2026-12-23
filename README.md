@@ -39,6 +39,22 @@ npx -y @ritualdev-lab/dbshield mcp
 
 > Example demo output from `npx @ritualdev-lab/dbshield demo` (see [`assets/demo.tape`](assets/demo.tape)): `DROP TABLE` blocked, unindexed full scan flagged, PII email redacted, and Slack `[Approve Mutation]` / `[Reject Mutation]` card rendered. Run local overhead benchmarks with `npm run benchmark` (`python benchmarks/proxy_overhead_benchmark.py`).
 
+### Hard DB Bans, Zero-Config `run` & Blocked ROI (`stats`)
+
+Enforce real database operation bans (`DELETE`, `DROP`, `TRUNCATE`, `ALTER`), auto-wrap any app with dry-run rollback protection, and prove saved rows & prevented outages:
+
+```bash
+# 1. Ban DELETE/DROP/TRUNCATE/ALTER for AI sessions + wire MCP/IDE configs
+npx -y @ritualdev-lab/dbshield protect --no-delete --no-drop
+npx -y @ritualdev-lab/dbshield create-ai-role --dialect postgres --no-delete
+
+# 2. Auto-wrap your app with ephemeral proxy, dry-run rollback, row cap & PII wire masking
+npx -y @ritualdev-lab/dbshield run -- node app.js
+
+# 3. View Blocked & Saved ROI (rows saved, SQL banned, runaway queries killed, PII masked)
+npx -y @ritualdev-lab/dbshield stats [--sync]
+```
+
 ### Benchmarks & Guardrail Behavior (Before vs After)
 
 | SQL / ORM Query Pattern | Direct Postgres / MySQL Connection | With `DBShield (:5433 Proxy)` | Guardrail & Benchmark Basis |

@@ -1,5 +1,8 @@
+import { randomBytes } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
+import { PostgresAdapter } from "../adapters/postgres.js";
+import { ApprovalQueue } from "../approval/queue.js";
 import { AuditLogger, SiemTelemetryStreamer } from "../audit/index.js";
 import { DEFAULT_CONFIG } from "../config/index.js";
 import { SqlGuardEngine } from "../guard/engine.js";
@@ -8,10 +11,13 @@ import { VirtualSchemaManager } from "../guard/virtual-schema.js";
 import { type MetricsRegistry, MetricsServer, getGlobalMetrics } from "../metrics/index.js";
 import { MigrationSafetyEngine } from "../migration/index.js";
 import { type DbShieldCloudClient, syncDbShieldCloudPolicy } from "../remote-control-plane.js";
+import { recordDbShieldSaving } from "../savings-stats.js";
 import { SemanticIntentGuard } from "../semantic/index.js";
-import type { DBShieldConfig } from "../types/index.js";
+import type { DBShieldConfig, DryRunResult } from "../types/index.js";
 import {
+  encodeCommandComplete,
   encodeErrorResponse,
+  encodeNoticeResponse,
   encodePostgresQueryPacket,
   encodeReadyForQuery,
   encodeSslDenial,
@@ -23,7 +29,32 @@ import {
   parsePostgresRowDescription,
   reconstructParameterizedSql,
 } from "./protocol.js";
-import type { ProtocolWireMasker } from "./wire-masker.js";
+import { ProtocolWireMasker } from "./wire-masker.js";
+
+const PG_BACKEND_FRAME_TYPES = new Set([
+  0x52, // 'R' Authentication
+  0x4b, // 'K' BackendKeyData
+  0x5a, // 'Z' ReadyForQuery
+  0x54, // 'T' RowDescription
+  0x44, // 'D' DataRow
+  0x43, // 'C' CommandComplete
+  0x45, // 'E' ErrorResponse
+  0x4e, // 'N' NoticeResponse
+  0x53, // 'S' ParameterStatus
+  0x31, // '1' ParseComplete
+  0x32, // '2' BindComplete
+  0x33, // '3' CloseComplete
+  0x6e, // 'n' NoData
+  0x74, // 't' ParameterDescription
+  0x49, // 'I' EmptyQueryResponse
+  0x47, // 'G' CopyInResponse
+  0x48, // 'H' CopyOutResponse
+  0x63, // 'c' CopyDone
+  0x64, // 'd' CopyData
+  0x56, // 'V' FunctionCallResponse
+  0x57, // 'W' CopyBothResponse
+  0x41, // 'A' NotificationResponse
+]);
 
 export interface PostgresWireProxyOptions {
   listenPort?: number;
@@ -46,6 +77,11 @@ export interface PostgresWireProxyOptions {
   rlsColumn?: string;
   role?: string;
   cloudClient?: DbShieldCloudClient | null;
+  maxRows?: number;
+  maxQueryMs?: number;
+  approvalQueue?: ApprovalQueue;
+  dryRunExecutor?: (sql: string) => Promise<DryRunResult>;
+  dryRunConnectionString?: string;
   upstreamTls?:
     | boolean
     | {
@@ -85,6 +121,12 @@ export class PostgresWireProxy {
   private upstreamTls?: PostgresWireProxyOptions["upstreamTls"];
   private metricsServer: MetricsServer | null = null;
   private metricsRegistry: MetricsRegistry;
+  private boundPort: number;
+  private readonly maxRows: number;
+  private readonly maxQueryMs: number;
+  private readonly approvalQueue: ApprovalQueue;
+  private readonly dryRunExecutor?: (sql: string) => Promise<DryRunResult>;
+  private ownedDryRunAdapter?: PostgresAdapter;
 
   public readonly listenPort: number;
   public readonly listenHost: string;
@@ -136,12 +178,71 @@ export class PostgresWireProxy {
       (this.config.virtualSchema?.enabled
         ? new VirtualSchemaManager(this.config.virtualSchema)
         : undefined);
-    this.wireMasker = options.wireMasker;
+    this.wireMasker =
+      options.wireMasker ??
+      (this.config.enablePiiMasking !== false
+        ? new ProtocolWireMasker({
+            salt:
+              this.config.piiPseudonymSalt ||
+              process.env.DBSHIELD_WIRE_SALT ||
+              process.env.DBSHIELD_PII_SALT ||
+              randomBytes(32).toString("hex"),
+            enableFormatPreserving: this.config.enableFormatPreservingPii ?? true,
+            maskedColumns:
+              this.config.customPiiColumns && this.config.customPiiColumns.length > 0
+                ? [
+                    "email",
+                    "phone",
+                    "ssn",
+                    "national_id",
+                    "credit_card",
+                    "card_number",
+                    "api_key",
+                    "secret",
+                    "password",
+                    "access_token",
+                    "jwt",
+                    ...this.config.customPiiColumns,
+                  ]
+                : undefined,
+          })
+        : undefined);
     this.tenantId = options.tenantId;
     this.rlsColumn = options.rlsColumn;
     this.role = options.role;
     this.cloudClient = options.cloudClient;
     this.upstreamTls = options.upstreamTls;
+    this.boundPort = this.listenPort;
+    this.maxRows = options.maxRows ?? this.config.maxRowsPerRead ?? 500;
+    this.maxQueryMs = options.maxQueryMs ?? this.config.statementTimeoutMs ?? 5000;
+    this.approvalQueue = options.approvalQueue ?? new ApprovalQueue();
+    if (options.dryRunExecutor) {
+      this.dryRunExecutor = options.dryRunExecutor;
+    } else if (options.dryRunConnectionString) {
+      const adapter = new PostgresAdapter(
+        options.dryRunConnectionString,
+        this.maxRows,
+        this.config.maxRowsPerMutation,
+        this.maxQueryMs,
+      );
+      this.ownedDryRunAdapter = adapter;
+      let connected = false;
+      this.dryRunExecutor = async (sql: string) => {
+        if (!connected) {
+          await adapter.connect();
+          connected = true;
+        }
+        return await adapter.executeDryRun(sql);
+      };
+    }
+  }
+
+  public getListenPort(): number {
+    return this.boundPort;
+  }
+
+  public getApprovalQueue(): ApprovalQueue {
+    return this.approvalQueue;
   }
 
   public getStats(): ProxyStats {
@@ -184,6 +285,10 @@ export class PostgresWireProxy {
       });
 
       this.server.listen(this.listenPort, this.listenHost, () => {
+        const addr = this.server?.address();
+        if (addr && typeof addr === "object") {
+          this.boundPort = addr.port;
+        }
         resolve();
       });
     });
@@ -196,6 +301,11 @@ export class PostgresWireProxy {
     if (this.metricsServer) {
       await this.metricsServer.stop();
       this.metricsServer = null;
+    }
+
+    if (this.ownedDryRunAdapter) {
+      await this.ownedDryRunAdapter.disconnect().catch(() => {});
+      this.ownedDryRunAdapter = undefined;
     }
 
     for (const s of this.activeSockets) {
@@ -389,7 +499,56 @@ export class PostgresWireProxy {
       });
     }
 
+    // Pipe upstream responses back to client with live PII masking, row-cap, and timeout clearing
+    let backendBuffer = Buffer.alloc(0);
+    let activeColumns: string[] = [];
+    let currentQueryRowCount = 0;
+    let rowLimitHit = false;
+    let activeQueryTimedOut = false;
+    let queryTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearQueryTimer = () => {
+      if (queryTimeoutTimer) {
+        clearTimeout(queryTimeoutTimer);
+        queryTimeoutTimer = null;
+      }
+    };
+
+    const armQueryTimer = () => {
+      if (this.maxQueryMs <= 0) return;
+      clearQueryTimer();
+      activeQueryTimedOut = false;
+      queryTimeoutTimer = setTimeout(() => {
+        queryTimeoutTimer = null;
+        if (activeQueryTimedOut || clientSocket.destroyed) return;
+        activeQueryTimedOut = true;
+        this.stats.queriesIntercepted++;
+        recordDbShieldSaving({
+          category: "runaway_query_killed",
+          summary: `Killed runaway SQL query after ${this.maxQueryMs}ms hard timeout`,
+        });
+        this.metricsRegistry.queriesTotal.inc({
+          status: "blocked",
+          safety_tier: this.config.safetyTier,
+          operation: "SELECT",
+        });
+        clientSocket.write(
+          encodeErrorResponse({
+            severity: "ERROR",
+            code: "57014",
+            message: `[DBSHIELD_INTERCEPTED] Blocked by DBShield: Query exceeded hard timeout (${this.maxQueryMs}ms) kill switch.`,
+            detail: `Statement killed after ${this.maxQueryMs}ms to prevent runaway DB compute billing.`,
+          }),
+        );
+        clientSocket.write(encodeReadyForQuery("I"));
+        if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+        if (replicaSocket && !replicaSocket.destroyed) replicaSocket.destroy();
+      }, this.maxQueryMs);
+      queryTimeoutTimer.unref?.();
+    };
+
     clientSocket.on("close", () => {
+      clearQueryTimer();
       this.activeSockets.delete(clientSocket);
       this.metricsRegistry.connectionsActive.dec();
       if (this.verbose) {
@@ -399,32 +558,82 @@ export class PostgresWireProxy {
       if (replicaSocket && !replicaSocket.destroyed) replicaSocket.end();
     });
 
-    // Pipe upstream responses back to client with optional ProtocolWireMasker
-    let backendBuffer = Buffer.alloc(0);
-    let activeColumns: string[] = [];
     const writeMaskedBackend = (chunk: Buffer | string) => {
+      if (activeQueryTimedOut) return;
       const rawBuf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      if (!this.wireMasker) {
+      if (!this.wireMasker && this.maxRows <= 0 && this.maxQueryMs <= 0) {
         clientSocket.write(rawBuf);
         return;
       }
       backendBuffer = Buffer.concat([backendBuffer, rawBuf]);
       const outParts: Buffer[] = [];
-      while (backendBuffer.length >= 5) {
+      while (backendBuffer.length > 0) {
+        if (!PG_BACKEND_FRAME_TYPES.has(backendBuffer[0])) {
+          // Non-standard raw frame fallback (e.g. legacy mock tests)
+          outParts.push(backendBuffer);
+          backendBuffer = Buffer.alloc(0);
+          break;
+        }
+        if (backendBuffer.length < 5) break;
         const msgLen = backendBuffer.readInt32BE(1);
         const frameLen = 1 + msgLen;
-        if (msgLen < 4 || frameLen > backendBuffer.length) break;
+        if (msgLen < 4 || frameLen > 64 * 1024 * 1024) {
+          // Non-standard raw frame fallback (e.g. legacy mock tests)
+          outParts.push(backendBuffer);
+          backendBuffer = Buffer.alloc(0);
+          break;
+        }
+        if (frameLen > backendBuffer.length) break;
         const frame = backendBuffer.subarray(0, frameLen);
         backendBuffer = backendBuffer.subarray(frameLen);
         if (frame[0] === 0x54) {
-          // 'T' RowDescription -> capture column names for subsequent 'D' rows
+          // 'T' RowDescription -> reset row counter & capture column names for subsequent 'D' rows
+          currentQueryRowCount = 0;
+          rowLimitHit = false;
           activeColumns = parsePostgresRowDescription(frame);
           outParts.push(frame);
         } else if (frame[0] === 0x44) {
-          // 'D' DataRow -> mask configured sensitive columns
-          outParts.push(this.wireMasker.maskPostgresDataRow(frame, activeColumns));
+          // 'D' DataRow -> enforce hard maxRows cap, then mask PII columns
+          currentQueryRowCount++;
+          if (this.maxRows > 0 && currentQueryRowCount > this.maxRows) {
+            if (!rowLimitHit) {
+              rowLimitHit = true;
+              this.stats.queriesIntercepted++;
+              recordDbShieldSaving({
+                category: "runaway_query_killed",
+                summary: `Capped query output at ${this.maxRows} row(s) (maxRows)`,
+              });
+              outParts.push(
+                encodeNoticeResponse(
+                  `DBSHIELD_ROW_CAP: Query output capped at ${this.maxRows} row(s) to protect context and DB cost.`,
+                ),
+              );
+            }
+            continue;
+          }
+          if (this.wireMasker) {
+            const maskedRow = this.wireMasker.maskPostgresDataRow(frame, activeColumns);
+            if (!maskedRow.equals(frame)) {
+              recordDbShieldSaving({
+                category: "pii_masked",
+                summary: `Masked PII wire column(s) [${activeColumns.join(", ")}]`,
+              });
+            }
+            outParts.push(maskedRow);
+          } else {
+            outParts.push(frame);
+          }
+        } else if (frame[0] === 0x43 && rowLimitHit) {
+          // 'C' CommandComplete -> emit capped row tag matching actual forwarded rows
+          outParts.push(encodeCommandComplete(`SELECT ${this.maxRows}`));
         } else {
-          if (frame[0] === 0x5a) activeColumns = []; // 'Z' ReadyForQuery resets result columns
+          if (frame[0] === 0x5a) {
+            // 'Z' ReadyForQuery -> clear query timeout and reset row state
+            clearQueryTimer();
+            activeColumns = [];
+            currentQueryRowCount = 0;
+            rowLimitHit = false;
+          }
           outParts.push(frame);
         }
       }
@@ -441,322 +650,419 @@ export class PostgresWireProxy {
       }
     };
 
-    clientSocket.on("data", (chunk: Buffer | string) => {
-      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      clientBuffer = Buffer.concat([clientBuffer, buf]);
+    const applyAutoDryRun = async (
+      sql: string,
+      evaluation: ReturnType<PostgresWireProxy["evaluateQuery"]>,
+      deferParameterizedParse = false,
+    ): Promise<ReturnType<PostgresWireProxy["evaluateQuery"]>> => {
+      const isMutation = evaluation.operation === "UPDATE" || evaluation.operation === "DELETE";
+      const onlyNeedsDryRun =
+        !evaluation.allowed && evaluation.requiresDryRun && evaluation.violations.length === 0;
 
-      while (clientBuffer.length > 0) {
-        let parsed: ReturnType<typeof parseFrontendFrame>;
-        try {
-          parsed = parseFrontendFrame(clientBuffer, expectingStartup);
-        } catch (err) {
-          if (!clientSocket.destroyed) {
-            clientSocket.write(
-              encodeErrorResponse({
-                severity: "ERROR",
-                code: "08P01",
-                message: `Protocol violation: ${(err as Error).message}`,
-              }),
-            );
-            clientSocket.destroy();
-          }
-          return;
-        }
-        if (!parsed) {
-          // Incomplete frame, wait for more chunks
-          break;
-        }
+      if (!this.dryRunExecutor || !isMutation || (!evaluation.allowed && !onlyNeedsDryRun)) {
+        return evaluation;
+      }
+      if (deferParameterizedParse) {
+        return onlyNeedsDryRun ? { ...evaluation, allowed: true } : evaluation;
+      }
 
-        const { message, bytesConsumed } = parsed;
-        clientBuffer = clientBuffer.subarray(bytesConsumed);
+      const dryRun = await this.dryRunExecutor(sql);
+      if (!dryRun.safe || dryRun.simulatedAffectedRows > this.config.maxRowsPerMutation) {
+        const approval = this.approvalQueue.enqueue({
+          sql,
+          operation: evaluation.operation,
+          riskLevel: "BLOCKED",
+          riskScore: 85,
+          targetTables: evaluation.targetTables,
+          agentId: "dbshield-wire-proxy",
+        });
+        const dryMsg = dryRun.safe
+          ? `Blocked by DBShield: Dry-run rollback counted ${dryRun.simulatedAffectedRows} affected row(s) (exceeds maxMutationRows=${this.config.maxRowsPerMutation}). Changes rolled back. Approval ID: ${approval.id}`
+          : `Blocked by DBShield: Dry-run rollback failed (${dryRun.intentGap || dryRun.warnings[0] || "mutation rejected"}). Approval ID: ${approval.id}`;
+        return {
+          ...evaluation,
+          allowed: false,
+          riskLevel: "BLOCKED",
+          riskScore: 85,
+          violations: [
+            {
+              code: "EXCESSIVE_BLAST_RADIUS",
+              message: dryMsg,
+              severity: "BLOCKED",
+              suggestion: `Approve via ${approval.id} or narrow the WHERE clause below ${this.config.maxRowsPerMutation} rows.`,
+            },
+          ],
+        };
+      }
+      return onlyNeedsDryRun ? { ...evaluation, allowed: true } : evaluation;
+    };
 
-        if (expectingStartup) {
-          if (message.type === "SSLRequest") {
-            // Refuse SSL so client falls back to plaintext TCP over localhost
-            clientSocket.write(encodeSslDenial());
-            // Client will follow up with plaintext StartupMessage
-            continue;
-          }
-
-          if (message.type === "StartupMessage") {
-            expectingStartup = false;
-            forwardToUpstream(message.raw);
-            if (replicaSocket) {
-              if (replicaConnected && !replicaSocket.destroyed) {
-                replicaSocket.write(message.raw);
-              } else {
-                queuedReplicaPackets.push(message.raw);
+    let pumpingFrontend = false;
+    let repumpNeeded = false;
+    const pumpFrontendBuffer = async () => {
+      if (pumpingFrontend) {
+        repumpNeeded = true;
+        return;
+      }
+      pumpingFrontend = true;
+      try {
+        do {
+          repumpNeeded = false;
+          while (clientBuffer.length > 0) {
+            let parsed: ReturnType<typeof parseFrontendFrame>;
+            try {
+              parsed = parseFrontendFrame(clientBuffer, expectingStartup);
+            } catch (err) {
+              if (!clientSocket.destroyed) {
+                clientSocket.write(
+                  encodeErrorResponse({
+                    severity: "ERROR",
+                    code: "08P01",
+                    message: `Protocol violation: ${(err as Error).message}`,
+                  }),
+                );
+                clientSocket.destroy();
               }
+              return;
             }
-            continue;
-          }
+            if (!parsed) {
+              // Incomplete frame, wait for more chunks
+              break;
+            }
 
-          // Other startup messages (CancelRequest, etc.)
-          forwardToUpstream(message.raw);
-          continue;
-        }
+            const { message, bytesConsumed } = parsed;
+            clientBuffer = clientBuffer.subarray(bytesConsumed);
 
-        // Post-startup message handling
-        if (message.type === "Query" || message.type === "Parse") {
-          this.stats.queriesProcessed++;
-          const parsedStmt = message.type === "Parse" ? parseParseMessage(message.payload) : null;
-          const sql = parsedStmt?.query ?? extractSqlFromPayload(message.type, message.payload);
+            if (expectingStartup) {
+              if (message.type === "SSLRequest") {
+                // Refuse SSL so client falls back to plaintext TCP over localhost
+                clientSocket.write(encodeSslDenial());
+                // Client will follow up with plaintext StartupMessage
+                continue;
+              }
 
-          if (!sql || !sql.trim()) {
-            forwardToUpstream(message.raw);
-            continue;
-          }
+              if (message.type === "StartupMessage") {
+                expectingStartup = false;
+                forwardToUpstream(message.raw);
+                if (replicaSocket) {
+                  if (replicaConnected && !replicaSocket.destroyed) {
+                    replicaSocket.write(message.raw);
+                  } else {
+                    queuedReplicaPackets.push(message.raw);
+                  }
+                }
+                continue;
+              }
 
-          if (parsedStmt) {
-            preparedStatements.set(parsedStmt.statementName, parsedStmt.query);
-          }
+              // Other startup messages (CancelRequest, etc.)
+              forwardToUpstream(message.raw);
+              continue;
+            }
 
-          // Evaluate SQL with DBShield guardrails
-          const startTime = Date.now();
-          const evaluation = this.evaluateQuery(sql);
-          const durationSec = (Date.now() - startTime) / 1000;
-          this.metricsRegistry.queryDurationSeconds.observe(durationSec, {
-            operation: evaluation.operation,
-          });
+            // Post-startup message handling
+            if (message.type === "Query" || message.type === "Parse") {
+              this.stats.queriesProcessed++;
+              const parsedStmt =
+                message.type === "Parse" ? parseParseMessage(message.payload) : null;
+              const sql = parsedStmt?.query ?? extractSqlFromPayload(message.type, message.payload);
 
-          if (!evaluation.allowed) {
-            this.stats.queriesIntercepted++;
-            inErrorState = message.type === "Parse";
-            const primaryViolation = evaluation.violations[0];
-            const ruleCode = primaryViolation?.code || "BLOCKED";
+              if (!sql || !sql.trim()) {
+                forwardToUpstream(message.raw);
+                continue;
+              }
 
-            this.metricsRegistry.queriesTotal.inc({
-              status: "blocked",
-              safety_tier: this.config.safetyTier,
-              operation: evaluation.operation,
-            });
-            this.metricsRegistry.queriesBlockedTotal.inc({
-              rule: ruleCode,
-              severity: evaluation.riskLevel,
-            });
+              if (parsedStmt) {
+                preparedStatements.set(parsedStmt.statementName, parsedStmt.query);
+              }
 
-            // Estimated cloud infrastructure savings
-            const savings =
-              evaluation.operation === "DDL_DROP" || evaluation.operation === "DDL_TRUNCATE"
-                ? 100
-                : evaluation.operation === "UPDATE" || evaluation.operation === "DELETE"
-                  ? 50
-                  : 10;
-            this.metricsRegistry.costSavingsDollarsTotal.inc(undefined, savings);
+              // Evaluate SQL with DBShield guardrails
+              const startTime = Date.now();
+              let evaluation = this.evaluateQuery(sql);
+              const durationSec = (Date.now() - startTime) / 1000;
+              this.metricsRegistry.queryDurationSeconds.observe(durationSec, {
+                operation: evaluation.operation,
+              });
 
-            // Log security event
-            this.logger.log({
-              auditId: `audit-proxy-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-              timestamp: new Date().toISOString(),
-              sql,
-              status: "BLOCKED",
-              riskLevel: evaluation.riskLevel,
-              riskScore: evaluation.riskScore,
-              operation: evaluation.operation,
-              violations: evaluation.violations.map((v) => `${v.code}: ${v.message}`),
-            });
+              // Automatic Dry-Run Rollback for UPDATE/DELETE when dryRunExecutor is configured
+              evaluation = await applyAutoDryRun(sql, evaluation, message.type === "Parse");
 
-            if (this.cloudClient) {
-              void this.cloudClient
-                .recordAuditEvent({
-                  severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
-                  category: ruleCode,
-                  summary:
-                    primaryViolation?.message || `Blocked ${evaluation.operation} in wire proxy`,
-                  database: this.config.dialect,
-                  action: "blocked",
-                  agentId: "dbshield-wire-proxy",
-                })
-                .catch(() => {});
+              if (!evaluation.allowed) {
+                this.stats.queriesIntercepted++;
+                inErrorState = message.type === "Parse";
+                const primaryViolation = evaluation.violations[0];
+                const ruleCode = primaryViolation?.code || "BLOCKED";
+                const dryRunRowsSaved =
+                  ruleCode === "EXCESSIVE_BLAST_RADIUS"
+                    ? (() => {
+                        const m = primaryViolation?.message.match(/counted (\d+) affected row/);
+                        return m ? Number.parseInt(m[1], 10) : 0;
+                      })()
+                    : 0;
+                recordDbShieldSaving({
+                  category:
+                    ruleCode === "EXCESSIVE_BLAST_RADIUS"
+                      ? "rows_saved_rollback"
+                      : ruleCode === "UNINDEXED_SCAN_DISALLOWED"
+                        ? "runaway_query_killed"
+                        : "destructive_sql_blocked",
+                  rowsSaved: dryRunRowsSaved,
+                  summary: primaryViolation?.message || `Blocked ${evaluation.operation}`,
+                });
 
-              if (
-                this.config.requireApprovalForMutations &&
-                (evaluation.operation.startsWith("DDL") ||
-                  evaluation.operation === "DELETE" ||
-                  evaluation.operation === "UPDATE")
-              ) {
+                this.metricsRegistry.queriesTotal.inc({
+                  status: "blocked",
+                  safety_tier: this.config.safetyTier,
+                  operation: evaluation.operation,
+                });
+                this.metricsRegistry.queriesBlockedTotal.inc({
+                  rule: ruleCode,
+                  severity: evaluation.riskLevel,
+                });
+
+                // Estimated cloud infrastructure savings
+                const savings =
+                  evaluation.operation === "DDL_DROP" || evaluation.operation === "DDL_TRUNCATE"
+                    ? 100
+                    : evaluation.operation === "UPDATE" || evaluation.operation === "DELETE"
+                      ? 50
+                      : 10;
+                this.metricsRegistry.costSavingsDollarsTotal.inc(undefined, savings);
+
+                // Log security event
+                this.logger.log({
+                  auditId: `audit-proxy-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+                  timestamp: new Date().toISOString(),
+                  sql,
+                  status: "BLOCKED",
+                  riskLevel: evaluation.riskLevel,
+                  riskScore: evaluation.riskScore,
+                  operation: evaluation.operation,
+                  violations: evaluation.violations.map((v) => `${v.code}: ${v.message}`),
+                });
+
+                if (this.cloudClient) {
+                  void this.cloudClient
+                    .recordAuditEvent({
+                      severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
+                      category: ruleCode,
+                      summary:
+                        primaryViolation?.message ||
+                        `Blocked ${evaluation.operation} in wire proxy`,
+                      database: this.config.dialect,
+                      action: "blocked",
+                      agentId: "dbshield-wire-proxy",
+                    })
+                    .catch(() => {});
+
+                  if (
+                    this.config.requireApprovalForMutations &&
+                    (evaluation.operation.startsWith("DDL") ||
+                      evaluation.operation === "DELETE" ||
+                      evaluation.operation === "UPDATE")
+                  ) {
+                    void this.cloudClient
+                      .submitApproval({
+                        requestedBy: "dbshield-wire-proxy",
+                        databaseName: this.config.dialect,
+                        statementPreview: sql,
+                        riskLevel: evaluation.riskLevel === "CRITICAL" ? "CRITICAL" : "HIGH",
+                        reason:
+                          primaryViolation?.message || "Blocked DDL/destructive SQL in wire proxy",
+                      })
+                      .catch(() => {});
+                  }
+                }
+
+                // Return native PostgreSQL ErrorResponse packet
+                if (this.verbose) {
+                  console.error(
+                    `🛑 [INTERCEPTED] ${evaluation.operation} on [${evaluation.targetTables.join(", ") || "table"}]: ${primaryViolation?.message || "Policy violation"}`,
+                  );
+                }
+
+                const errorPacket = encodeErrorResponse({
+                  severity: "ERROR",
+                  code: "42501", // insufficient_privilege
+                  message: `[DBSHIELD_INTERCEPTED] ${primaryViolation?.message || "Query blocked by DBShield safety policy"}`,
+                  detail: `Risk Level: ${evaluation.riskLevel} | Safety Tier: ${this.config.safetyTier} | Target: ${evaluation.targetTables.join(", ") || "N/A"}`,
+                  hint:
+                    primaryViolation?.suggestion ||
+                    "Modify your query or adjust safety settings in dbshield.config.json.",
+                });
+
+                clientSocket.write(errorPacket);
+
+                // For simple Query ('Q'), immediately send ReadyForQuery so client doesn't hang
+                if (message.type === "Query") {
+                  clientSocket.write(encodeReadyForQuery("I"));
+                }
+                continue;
+              }
+
+              // Query is allowed
+              this.stats.queriesAllowed++;
+              if (this.config.auditOnly && evaluation.violations.length > 0 && this.cloudClient) {
                 void this.cloudClient
-                  .submitApproval({
-                    requestedBy: "dbshield-wire-proxy",
-                    databaseName: this.config.dialect,
-                    statementPreview: sql,
-                    riskLevel: evaluation.riskLevel === "CRITICAL" ? "CRITICAL" : "HIGH",
-                    reason:
-                      primaryViolation?.message || "Blocked DDL/destructive SQL in wire proxy",
+                  .recordAuditEvent({
+                    severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
+                    category: "break-glass",
+                    action: "break_glass_audit",
+                    summary: `[Break-Glass Audit-Only] ${evaluation.operation}: ${evaluation.violations
+                      .map((v) => v.message)
+                      .join("; ")
+                      .slice(0, 260)}`,
+                    database: "postgres",
                   })
                   .catch(() => {});
               }
-            }
-
-            // Return native PostgreSQL ErrorResponse packet
-            if (this.verbose) {
-              console.error(
-                `🛑 [INTERCEPTED] ${evaluation.operation} on [${evaluation.targetTables.join(", ") || "table"}]: ${primaryViolation?.message || "Policy violation"}`,
-              );
-            }
-
-            const errorPacket = encodeErrorResponse({
-              severity: "ERROR",
-              code: "42501", // insufficient_privilege
-              message: `[DBSHIELD_INTERCEPTED] ${primaryViolation?.message || "Query blocked by DBShield safety policy"}`,
-              detail: `Risk Level: ${evaluation.riskLevel} | Safety Tier: ${this.config.safetyTier} | Target: ${evaluation.targetTables.join(", ") || "N/A"}`,
-              hint:
-                primaryViolation?.suggestion ||
-                "Modify your query or adjust safety settings in dbshield.config.json.",
-            });
-
-            clientSocket.write(errorPacket);
-
-            // For simple Query ('Q'), immediately send ReadyForQuery so client doesn't hang
-            if (message.type === "Query") {
-              clientSocket.write(encodeReadyForQuery("I"));
-            }
-            continue;
-          }
-
-          // Query is allowed
-          this.stats.queriesAllowed++;
-          if (this.config.auditOnly && evaluation.violations.length > 0 && this.cloudClient) {
-            void this.cloudClient
-              .recordAuditEvent({
-                severity: evaluation.riskLevel === "CRITICAL" ? "critical" : "high",
-                category: "break-glass",
-                action: "break_glass_audit",
-                summary: `[Break-Glass Audit-Only] ${evaluation.operation}: ${evaluation.violations
-                  .map((v) => v.message)
-                  .join("; ")
-                  .slice(0, 260)}`,
-                database: "postgres",
-              })
-              .catch(() => {});
-          }
-          this.metricsRegistry.queriesTotal.inc({
-            status: "allowed",
-            safety_tier: this.config.safetyTier,
-            operation: evaluation.operation,
-          });
-          if (this.verbose) {
-            const preview = sql.trim().replace(/\s+/g, " ");
-            console.log(
-              `✅ [FORWARDED] ${evaluation.operation} on [${evaluation.targetTables.join(", ") || "table"}] (${preview.substring(0, 60)}${preview.length > 60 ? "..." : ""})`,
-            );
-          }
-
-          this.logger.log({
-            auditId: `audit-proxy-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-            timestamp: new Date().toISOString(),
-            sql,
-            status: "SUCCESS",
-            riskLevel: evaluation.riskLevel,
-            riskScore: evaluation.riskScore,
-            operation: evaluation.operation,
-          });
-
-          const outgoingPacket =
-            message.type === "Query" && this.tenantId
-              ? (() => {
-                  const rls = rewriteSqlWithRls(sql, {
-                    tenantId: this.tenantId!,
-                    columnName: this.rlsColumn,
-                  });
-                  return rls.modified ? encodePostgresQueryPacket(rls.sql) : message.raw;
-                })()
-              : message.raw;
-
-          const isSelect = evaluation.operation === "SELECT";
-          const shouldRouteToReplica =
-            this.enableReadReplicaRouting && Boolean(this.readReplicaHost) && isSelect;
-
-          if (shouldRouteToReplica) {
-            this.stats.routedToReplica++;
-            if (replicaSocket && replicaConnected && !replicaSocket.destroyed) {
-              activeQueryTarget = "replica";
-              replicaSocket.write(outgoingPacket);
-            } else {
-              activeQueryTarget = "primary";
-              forwardToUpstream(outgoingPacket);
-            }
-          } else {
-            this.stats.routedToPrimary++;
-            activeQueryTarget = "primary";
-            forwardToUpstream(outgoingPacket);
-          }
-          continue;
-        }
-
-        if (inErrorState) {
-          if (message.type === "Sync") {
-            // Reset error state and send ReadyForQuery
-            clientSocket.write(encodeReadyForQuery("I"));
-            inErrorState = false;
-            blockedPortals.clear();
-          }
-          // Discard Bind, Execute, Describe while in error state
-          continue;
-        }
-
-        // Extended Query Bind ('B'): reconstruct bound SQL ($1, $2, ...) & re-evaluate guardrails (SEC-08)
-        if (message.type === "Bind") {
-          const bindMsg = parseBindMessage(message.payload);
-          if (bindMsg) {
-            const templateSql = preparedStatements.get(bindMsg.statementName);
-            if (templateSql) {
-              const reconstructedSql = reconstructParameterizedSql(templateSql, bindMsg.parameters);
-              boundPortals.set(bindMsg.portalName, {
-                statementName: bindMsg.statementName,
-                reconstructedSql,
+              this.metricsRegistry.queriesTotal.inc({
+                status: "allowed",
+                safety_tier: this.config.safetyTier,
+                operation: evaluation.operation,
               });
-              const bindEval = this.evaluateQuery(reconstructedSql);
-              if (!bindEval.allowed) {
-                this.stats.queriesIntercepted++;
-                inErrorState = true;
-                blockedPortals.add(bindMsg.portalName);
-                const primaryViolation = bindEval.violations[0];
-                this.logger.log({
-                  auditId: `audit-proxy-bind-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-                  timestamp: new Date().toISOString(),
-                  sql: reconstructedSql,
-                  status: "BLOCKED",
-                  riskLevel: bindEval.riskLevel,
-                  riskScore: bindEval.riskScore,
-                  operation: bindEval.operation,
-                  violations: bindEval.violations.map((v) => `${v.code}: ${v.message}`),
-                });
+              if (this.verbose) {
+                const preview = sql.trim().replace(/\s+/g, " ");
+                console.log(
+                  `✅ [FORWARDED] ${evaluation.operation} on [${evaluation.targetTables.join(", ") || "table"}] (${preview.substring(0, 60)}${preview.length > 60 ? "..." : ""})`,
+                );
+              }
+
+              this.logger.log({
+                auditId: `audit-proxy-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+                timestamp: new Date().toISOString(),
+                sql,
+                status: "SUCCESS",
+                riskLevel: evaluation.riskLevel,
+                riskScore: evaluation.riskScore,
+                operation: evaluation.operation,
+              });
+
+              const outgoingPacket =
+                message.type === "Query" && this.tenantId
+                  ? (() => {
+                      const rls = rewriteSqlWithRls(sql, {
+                        tenantId: this.tenantId!,
+                        columnName: this.rlsColumn,
+                      });
+                      return rls.modified ? encodePostgresQueryPacket(rls.sql) : message.raw;
+                    })()
+                  : message.raw;
+
+              const isSelect = evaluation.operation === "SELECT";
+              const shouldRouteToReplica =
+                this.enableReadReplicaRouting && Boolean(this.readReplicaHost) && isSelect;
+
+              if (message.type === "Query") {
+                armQueryTimer();
+              }
+
+              if (shouldRouteToReplica) {
+                this.stats.routedToReplica++;
+                if (replicaSocket && replicaConnected && !replicaSocket.destroyed) {
+                  activeQueryTarget = "replica";
+                  replicaSocket.write(outgoingPacket);
+                } else {
+                  activeQueryTarget = "primary";
+                  forwardToUpstream(outgoingPacket);
+                }
+              } else {
+                this.stats.routedToPrimary++;
+                activeQueryTarget = "primary";
+                forwardToUpstream(outgoingPacket);
+              }
+              continue;
+            }
+
+            if (inErrorState) {
+              if (message.type === "Sync") {
+                // Reset error state and send ReadyForQuery
+                clientSocket.write(encodeReadyForQuery("I"));
+                inErrorState = false;
+                blockedPortals.clear();
+              }
+              // Discard Bind, Execute, Describe while in error state
+              continue;
+            }
+
+            // Extended Query Bind ('B'): reconstruct bound SQL ($1, $2, ...) & re-evaluate guardrails (SEC-08)
+            if (message.type === "Bind") {
+              const bindMsg = parseBindMessage(message.payload);
+              if (bindMsg) {
+                const templateSql = preparedStatements.get(bindMsg.statementName);
+                if (templateSql) {
+                  const reconstructedSql = reconstructParameterizedSql(
+                    templateSql,
+                    bindMsg.parameters,
+                  );
+                  boundPortals.set(bindMsg.portalName, {
+                    statementName: bindMsg.statementName,
+                    reconstructedSql,
+                  });
+                  let bindEval = this.evaluateQuery(reconstructedSql);
+                  bindEval = await applyAutoDryRun(reconstructedSql, bindEval, false);
+                  if (!bindEval.allowed) {
+                    this.stats.queriesIntercepted++;
+                    inErrorState = true;
+                    blockedPortals.add(bindMsg.portalName);
+                    const primaryViolation = bindEval.violations[0];
+                    this.logger.log({
+                      auditId: `audit-proxy-bind-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+                      timestamp: new Date().toISOString(),
+                      sql: reconstructedSql,
+                      status: "BLOCKED",
+                      riskLevel: bindEval.riskLevel,
+                      riskScore: bindEval.riskScore,
+                      operation: bindEval.operation,
+                      violations: bindEval.violations.map((v) => `${v.code}: ${v.message}`),
+                    });
+                    clientSocket.write(
+                      encodeErrorResponse({
+                        severity: "ERROR",
+                        code: "42501",
+                        message: `[DBSHIELD_INTERCEPTED] Extended Query Bind blocked: ${primaryViolation?.message || "Policy violation"}`,
+                        detail: `Risk Level: ${bindEval.riskLevel} | Statement: ${bindMsg.statementName || "(unnamed)"}`,
+                      }),
+                    );
+                    continue;
+                  }
+                }
+              }
+            }
+
+            // Extended Query Execute ('E'): enforce block if portal was flagged
+            if (message.type === "Execute") {
+              const execMsg = parseExecuteMessage(message.payload);
+              if (execMsg && blockedPortals.has(execMsg.portalName)) {
                 clientSocket.write(
                   encodeErrorResponse({
                     severity: "ERROR",
                     code: "42501",
-                    message: `[DBSHIELD_INTERCEPTED] Extended Query Bind blocked: ${primaryViolation?.message || "Policy violation"}`,
-                    detail: `Risk Level: ${bindEval.riskLevel} | Statement: ${bindMsg.statementName || "(unnamed)"}`,
+                    message:
+                      "[DBSHIELD_INTERCEPTED] Extended Query Execute blocked by DBShield policy",
                   }),
                 );
                 continue;
               }
+              armQueryTimer();
             }
-          }
-        }
 
-        // Extended Query Execute ('E'): enforce block if portal was flagged
-        if (message.type === "Execute") {
-          const execMsg = parseExecuteMessage(message.payload);
-          if (execMsg && blockedPortals.has(execMsg.portalName)) {
-            clientSocket.write(
-              encodeErrorResponse({
-                severity: "ERROR",
-                code: "42501",
-                message: "[DBSHIELD_INTERCEPTED] Extended Query Execute blocked by DBShield policy",
-              }),
-            );
-            continue;
+            // Forward all other protocol packets (Sync, Bind, Execute, Terminate, Password, etc.)
+            forwardToUpstream(message.raw);
           }
-        }
-
-        // Forward all other protocol packets (Sync, Bind, Execute, Terminate, Password, etc.)
-        forwardToUpstream(message.raw);
+        } while (repumpNeeded && !clientSocket.destroyed);
+      } finally {
+        pumpingFrontend = false;
       }
+    };
+
+    clientSocket.on("data", (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      clientBuffer = Buffer.concat([clientBuffer, buf]);
+      void pumpFrontendBuffer();
     });
 
     clientSocket.on("close", () => {
+      clearQueryTimer();
       this.stats.activeConnections = Math.max(0, this.stats.activeConnections - 1);
       if (!upstreamSocket.destroyed) {
         upstreamSocket.end();

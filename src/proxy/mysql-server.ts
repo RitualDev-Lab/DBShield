@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import net from "node:net";
 import { AuditLogger, SiemTelemetryStreamer } from "../audit/index.js";
 import { DEFAULT_CONFIG } from "../config/index.js";
@@ -22,7 +23,7 @@ import {
   parseMysqlStmtPrepareOk,
   reconstructMysqlPreparedSql,
 } from "./mysql-protocol.js";
-import type { ProtocolWireMasker } from "./wire-masker.js";
+import { ProtocolWireMasker } from "./wire-masker.js";
 
 export interface MysqlWireProxyOptions {
   listenPort?: number;
@@ -65,6 +66,7 @@ export class MysqlWireProxy {
   private rlsColumn?: string;
   private role?: string;
   private metricsRegistry: MetricsRegistry;
+  private boundPort: number;
 
   public readonly listenPort: number;
   public readonly listenHost: string;
@@ -112,10 +114,26 @@ export class MysqlWireProxy {
       (this.config.virtualSchema?.enabled
         ? new VirtualSchemaManager(this.config.virtualSchema)
         : undefined);
-    this.wireMasker = options.wireMasker;
+    this.wireMasker =
+      options.wireMasker ??
+      (this.config.enablePiiMasking !== false
+        ? new ProtocolWireMasker({
+            salt:
+              this.config.piiPseudonymSalt ||
+              process.env.DBSHIELD_WIRE_SALT ||
+              process.env.DBSHIELD_PII_SALT ||
+              randomBytes(32).toString("hex"),
+            enableFormatPreserving: this.config.enableFormatPreservingPii ?? true,
+          })
+        : undefined);
     this.tenantId = options.tenantId;
     this.rlsColumn = options.rlsColumn;
     this.role = options.role;
+    this.boundPort = this.listenPort;
+  }
+
+  public getListenPort(): number {
+    return this.boundPort;
   }
 
   public getStats(): MysqlProxyStats {
@@ -133,6 +151,10 @@ export class MysqlWireProxy {
       });
 
       this.server.listen(this.listenPort, this.listenHost, () => {
+        const addr = this.server?.address();
+        if (addr && typeof addr === "object") {
+          this.boundPort = addr.port;
+        }
         if (this.verbose) {
           console.log(
             `🛡️ [MYSQL_PROXY] Listening on ${this.listenHost}:${this.listenPort} -> Upstream MySQL ${this.upstreamHost}:${this.upstreamPort}`,

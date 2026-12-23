@@ -152,6 +152,7 @@ test("Examples - prepared destructive queries via pg (the ORM wire path) are blo
     upstreamHost: "127.0.0.1",
     upstreamPort: upstream.port,
     enableMetrics: false,
+    cloudClient: null,
     config: {
       dialect: "postgres",
       safetyTier: "STRICT",

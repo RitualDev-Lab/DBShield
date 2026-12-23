@@ -21,7 +21,7 @@ import { syncDbShieldCloudPolicy } from "./remote-control-plane.js";
 import { createMcpServer } from "./server/index.js";
 import { runTopMonitor } from "./top-monitor.js";
 
-const VERSION = "0.2.10";
+const VERSION = "0.3.0";
 
 try {
   // Prefer IPv4 on dual-stack hosts (notably Windows) so control-plane fetches do not stall on broken IPv6 routes.
@@ -39,6 +39,10 @@ const HELP_TEXT = `
     dbshield [command] [options]
 
   COMMANDS:
+    run -- <command>     Auto-wrap any app/agent with ephemeral DB proxy + rewritten DATABASE_URL
+    protect              Ban DELETE/DROP/TRUNCATE/ALTER for AI sessions & wire MCP/IDE configs
+    create-ai-role       Generate or apply a least-privilege ai_agent_safe DB role (Postgres/MySQL)
+    stats                Show local Blocked & Saved ROI report (--json, --sync, --reset)
     start                Launch the MCP server on stdio transport (default)
     demo                 Run live SQL block, PII redaction & Slack approval demo
     proxy                Launch PostgreSQL wire-protocol proxy on TCP port (default: 5433)
@@ -78,6 +82,18 @@ const HELP_TEXT = `
     --once                              Run monitor or check once without interactive loop
     --markdown                          Output shareable Markdown summary (audit)
     --json                              Output results in JSON format
+    --no-delete                         Ban all DELETE statements in protect/create-ai-role
+    --no-drop                           Ban DROP, TRUNCATE, ALTER in protect
+    --read-only                         Enforce strict SELECT-only mode in protect/create-ai-role
+    --apply                             Execute generated SQL role against --connection / DATABASE_URL
+    --role <name>                       SQL role name for create-ai-role (default: ai_agent_safe)
+    --connection <url>                  Target admin connection string for create-ai-role
+    --upstream <url>                    Upstream Postgres/MySQL URL for dbshield run
+    --max-rows <n>                      Hard query output row cap in proxy/run (default: 500)
+    --max-query-ms <ms>                 Hard query timeout kill switch in proxy/run (default: 5000)
+    --max-mutation-rows <n>             Max dry-run affected rows before blocking with appr_... ID
+    --allow-select-star                 Allow unindexed SELECT * full-table scans in dbshield run
+    --no-pii-mask                       Disable live wire PII masking in dbshield run
     --version, -v                       Display DBShield version
     --help, -h                          Display this help message
 
@@ -106,18 +122,20 @@ const HELP_TEXT = `
 async function main() {
   const args = process.argv.slice(2);
   const command = args[0] || "start";
+  const doubleDashIdx = args.indexOf("--");
+  const cliFlags = doubleDashIdx === -1 ? args : args.slice(0, doubleDashIdx);
 
-  if (args.includes("--air-gapped")) {
+  if (cliFlags.includes("--air-gapped")) {
     process.env.DBSHIELD_AIR_GAPPED = "1";
     process.env.RITUAL_AIR_GAPPED = "1";
   }
 
-  if (args.includes("--help") || args.includes("-h") || command === "help") {
+  if (cliFlags.includes("--help") || cliFlags.includes("-h") || command === "help") {
     console.log(HELP_TEXT);
     process.exit(0);
   }
 
-  if (args.includes("--version") || args.includes("-v") || command === "version") {
+  if (cliFlags.includes("--version") || cliFlags.includes("-v") || command === "version") {
     console.log(`dbshield v${VERSION}`);
     process.exit(0);
   }
@@ -560,6 +578,45 @@ Connect your ORMs or AI agents directly:
       break;
     }
 
+    case "stats": {
+      const {
+        formatDbShieldStatsReport,
+        loadDbShieldStats,
+        resetDbShieldStats,
+        syncDbShieldStatsToCloud,
+      } = await import("./savings-stats.js");
+      const jsonMode = args.includes("--json");
+      const resetMode = args.includes("--reset");
+      const syncMode = args.includes("--sync");
+      const statsIdx = args.indexOf("--stats-path");
+      const statsPath = statsIdx !== -1 && args[statsIdx + 1] ? args[statsIdx + 1] : undefined;
+
+      const stats = resetMode ? resetDbShieldStats(statsPath) : loadDbShieldStats(statsPath);
+      const syncResult = syncMode ? await syncDbShieldStatsToCloud(stats) : undefined;
+
+      if (jsonMode) {
+        console.log(
+          JSON.stringify({ stats, ...(syncResult ? { sync: syncResult } : {}) }, null, 2),
+        );
+        process.exit(syncMode && syncResult && !syncResult.ok ? 1 : 0);
+      }
+
+      console.log(`\n${formatDbShieldStatsReport(stats)}`);
+      if (resetMode) {
+        console.log("\n🧹 Local DBShield stats ledger reset to 0.");
+      }
+      if (syncResult) {
+        console.log(
+          syncResult.ok
+            ? "\n☁️  Synced Blocked & Saved ROI stats to https://shield.ritualdev.in"
+            : `\n⚠️  Cloud sync skipped/failed: ${syncResult.error}`,
+        );
+      }
+      console.log("");
+      process.exit(0);
+      break;
+    }
+
     case "status": {
       const baseCfg = await loadConfig();
       const synced = await syncDbShieldCloudPolicy(baseCfg);
@@ -589,6 +646,179 @@ Destructive DDL:   ${config.allowDestructiveDDL ? "ALLOWED" : "BLOCKED"}
       } finally {
         await adapter.disconnect();
       }
+      process.exit(0);
+      break;
+    }
+
+    case "run": {
+      const { runWithDbShieldProxy } = await import("./run.js");
+      const rawArgs = args.slice(1);
+      const dashIdx = rawArgs.indexOf("--");
+      const wrapperFlags = dashIdx === -1 ? [] : rawArgs.slice(0, dashIdx);
+      const childCommand =
+        dashIdx !== -1
+          ? rawArgs.slice(dashIdx + 1)
+          : (() => {
+              const firstCmd = rawArgs.findIndex((a) => !a.startsWith("-"));
+              if (firstCmd === -1) return [];
+              wrapperFlags.push(...rawArgs.slice(0, firstCmd));
+              return rawArgs.slice(firstCmd);
+            })();
+
+      if (childCommand.length === 0) {
+        console.error("❌ Error: Missing command. Usage: dbshield run -- <command>");
+        process.exit(1);
+      }
+
+      const flagVal = (flag: string): string | undefined => {
+        const idx = wrapperFlags.indexOf(flag);
+        return idx !== -1 && wrapperFlags[idx + 1] ? wrapperFlags[idx + 1] : undefined;
+      };
+      const numFlag = (flag: string): number | undefined => {
+        const raw = flagVal(flag);
+        if (!raw) return undefined;
+        const parsed = Number.parseInt(raw, 10);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+      };
+
+      const runResult = await runWithDbShieldProxy({
+        command: childCommand,
+        cwd: process.cwd(),
+        upstreamUrl: flagVal("--upstream"),
+        maxRows: numFlag("--max-rows"),
+        maxQueryMs: numFlag("--max-query-ms"),
+        maxMutationRows: numFlag("--max-mutation-rows"),
+        allowSelectStar: wrapperFlags.includes("--allow-select-star"),
+        enablePiiMasking: !wrapperFlags.includes("--no-pii-mask"),
+      });
+      process.exit(runResult.exitCode);
+      break;
+    }
+
+    case "protect": {
+      const { runDbShieldProtect } = await import("./protect.js");
+      const noDelete = args.includes("--no-delete") ? true : undefined;
+      const noDrop = args.includes("--no-drop") ? true : undefined;
+      const readOnly = args.includes("--read-only");
+      const dryRun = args.includes("--dry-run");
+      const localOnly = args.includes("--local-only");
+      const res = await runDbShieldProtect({
+        cwd: process.cwd(),
+        noDelete,
+        noDrop,
+        readOnly,
+        dryRun,
+        localOnly,
+      });
+
+      if (args.includes("--json")) {
+        console.log(JSON.stringify(res, null, 2));
+        process.exit(0);
+      }
+
+      console.log(
+        dryRun
+          ? "\n🧪 [DBShield Protect Dry-Run] Planned Database Kill-Switch Config:\n"
+          : "\n🛡️  [DBShield Protect] Database Kill-Switch Enabled:\n",
+      );
+      console.log(`  Mode:              ${res.mode}`);
+      console.log(`  Safety Tier:       ${res.safetyTier}`);
+      console.log(`  Destructive DDL:   ${res.allowDestructiveDDL ? "ALLOWED" : "BANNED"}`);
+      console.log(`  Banned Operations: ${res.blockedOperations.join(", ")}`);
+      for (const w of res.wiredTargets) {
+        console.log(`  • [${w.status.toUpperCase()}] ${w.target}: ${w.detail}`);
+      }
+      for (const f of res.fleetTargets) {
+        console.log(
+          `  • [${f.status.toUpperCase()}] ${f.clientName} (${f.userProfile}): ${f.detail}`,
+        );
+      }
+      console.log(
+        "\n💡 Next: run `dbshield create-ai-role --dialect postgres` to ban DELETE/DROP at the database level too.\n",
+      );
+      process.exit(0);
+      break;
+    }
+
+    case "create-ai-role": {
+      const { applyAiRolePlan, buildAiRoleTemplate, generateAiRolePlan } = await import(
+        "./protect.js"
+      );
+      const baseConfig = await loadConfig();
+      const flagVal = (flag: string): string | undefined => {
+        const idx = args.indexOf(flag);
+        return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
+      };
+      const rawDialect = (flagVal("--dialect") || baseConfig.dialect || "postgres").toLowerCase();
+      if (rawDialect !== "postgres" && rawDialect !== "mysql") {
+        console.error(
+          `❌ Error: create-ai-role supports --dialect postgres or mysql (got '${rawDialect}'). Pass --dialect postgres|mysql.`,
+        );
+        process.exit(1);
+      }
+      const mode = args.includes("--read-only") ? "read-only" : "no-delete";
+      const roleName = flagVal("--role") || "ai_agent_safe";
+      const database = flagVal("--database") || flagVal("--db");
+      const schema = flagVal("--schema") || "public";
+      const connStr =
+        flagVal("--connection") || baseConfig.connectionString || process.env.DATABASE_URL;
+      const shouldApply = args.includes("--apply");
+
+      let applyResult: import("./protect.js").ApplyAiRoleResult | null = null;
+      if (shouldApply) {
+        const plan = generateAiRolePlan({
+          dialect: rawDialect,
+          mode,
+          roleName,
+          database,
+          schema,
+          password: flagVal("--password"),
+          connectionString: connStr,
+        });
+        applyResult = await applyAiRolePlan(plan, connStr || "");
+      }
+
+      const displayPlan = buildAiRoleTemplate({
+        dialect: rawDialect,
+        mode,
+        roleName,
+        database,
+        schema,
+        connectionString: connStr,
+      });
+
+      if (args.includes("--json")) {
+        console.log(
+          JSON.stringify(
+            {
+              dialect: displayPlan.dialect,
+              mode: displayPlan.mode,
+              roleName: displayPlan.roleName,
+              sqlScript: displayPlan.sqlScript,
+              scopedConnectionString: displayPlan.scopedConnectionString,
+              applied: applyResult,
+            },
+            null,
+            2,
+          ),
+        );
+        process.exit(0);
+      }
+
+      console.log(
+        `\n🛡️  [DBShield Create AI Role] Dialect=${displayPlan.dialect.toUpperCase()} Role=${displayPlan.roleName} Mode=${displayPlan.mode}\n`,
+      );
+      if (applyResult) {
+        console.log(
+          `✅ Applied ${applyResult.executedStatements} SQL statements directly to ${displayPlan.dialect} database!`,
+        );
+      }
+      console.log("SQL Statements (Revoking DELETE / DROP / TRUNCATE / ALTER):");
+      console.log("────────────────────────────────────────────────────────");
+      console.log(displayPlan.sqlScript.trimEnd());
+      console.log("────────────────────────────────────────────────────────");
+      console.log("\n🔐 Scoped AI Connection String (database itself rejects banned operations):");
+      console.log(`   ${displayPlan.scopedConnectionString}\n`);
       process.exit(0);
       break;
     }

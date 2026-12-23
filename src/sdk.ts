@@ -1,6 +1,6 @@
 import { type AuditReport, runAuditScan } from "./audit-scanner.js";
 import { ConfigSchema } from "./config/index.js";
-import { SqlGuardEngine } from "./guard/engine.js";
+import { SqlGuardEngine, formatAiBlockMessage } from "./guard/engine.js";
 import { type PiiRedactionReport, PiiRedactor, type PiiRedactorOptions } from "./pii/redactor.js";
 import type { DBShieldConfig, GuardrailEvaluation } from "./types/index.js";
 
@@ -29,8 +29,13 @@ export class DbShieldGuardError extends Error {
   public readonly sql: string;
 
   constructor(sql: string, evaluation: GuardrailEvaluation) {
+    const primary = formatAiBlockMessage(evaluation);
     const reasons = evaluation.violations.map((v) => `${v.code}: ${v.message}`).join("; ");
-    super(`DBShield blocked query (${evaluation.riskLevel}): ${reasons || "policy violation"}`);
+    super(
+      primary.startsWith("Blocked by DBShield:")
+        ? `${primary} (${evaluation.riskLevel}${reasons ? ` — ${reasons}` : ""})`
+        : `DBShield blocked query (${evaluation.riskLevel}): ${reasons || "policy violation"}`,
+    );
     this.name = "DbShieldGuardError";
     this.sql = sql;
     this.evaluation = evaluation;
