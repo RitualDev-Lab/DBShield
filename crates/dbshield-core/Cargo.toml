@@ -1,12 +1,12 @@
 [package]
 name = "dbshield-core"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
-authors = ["RitualDev Studio <engineering@ritualdev.in>"]
-description = "High-performance zero-GC wire protocol proxy engine, connection pooling, and virtual shadow database for DBShield."
+authors = ["RitualDev Lab <security@ritualdev.in>"]
+description = "High-performance Rust PostgreSQL & MySQL wire-protocol parser, deterministic PII masker, connection pool, and copy-on-write virtual shadow database for AI agent database firewalls."
 readme = "README.md"
 license = "MIT"
-homepage = "https://ritualdev.in/dbshield"
+homepage = "https://ritualdev.in/dbshield/"
 documentation = "https://docs.rs/dbshield-core"
 repository = "https://github.com/RitualDev-Lab/DBShield"
 keywords = ["postgresql", "mysql", "wire-protocol", "shadow-database", "ai-agents"]
