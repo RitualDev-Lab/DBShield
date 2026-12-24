@@ -27,14 +27,15 @@ module DBShield
     end
 
     # Rewrites a Rails ActiveRecord / database.yml configuration hash to point at the DBShield proxy.
-    def activerecord_config(config, proxy_host: "127.0.0.1", proxy_port: nil)
-      return {} unless config.is_a?(Hash)
+    def activerecord_config(config = nil, proxy_host: "127.0.0.1", proxy_port: nil, **kwargs)
+      cfg = config.is_a?(Hash) ? config : kwargs
+      return {} if cfg.empty?
 
-      string_keys = config.keys.any? { |k| k.is_a?(String) }
-      adapter = (config[:adapter] || config["adapter"] || "postgresql").to_s.downcase
+      string_keys = cfg.keys.any? { |k| k.is_a?(String) }
+      adapter = (cfg[:adapter] || cfg["adapter"] || "postgresql").to_s.downcase
       resolved_port = (proxy_port || (adapter.include?("mysql") || adapter == "trilogy" ? DEFAULT_MYSQL_PROXY_PORT : DEFAULT_PG_PROXY_PORT)).to_i
 
-      cloned = config.transform_keys(&:to_sym)
+      cloned = cfg.transform_keys(&:to_sym)
       cloned[:host] = proxy_host
       cloned[:port] = resolved_port
       if cloned[:url]
