@@ -105,13 +105,20 @@ test("DashboardServer - HTTP Lifecycle, REST endpoints and HTML dashboard", asyn
     targetTables: ["users"],
   });
 
-  const listRes = await fetch(`${baseUrl}/api/approvals`);
+  const csrfToken = dashboard.getLocalCsrfToken();
+
+  const listRes = await fetch(`${baseUrl}/api/approvals`, {
+    headers: { "X-DBShield-Csrf": csrfToken },
+  });
   const listJson = await listRes.json();
   assert.strictEqual(listJson.approvals.length, 1);
   assert.strictEqual(listJson.approvals[0].id, req.id);
 
   // 4. 1-Click Approve via POST API
-  const apprRes = await fetch(`${baseUrl}/api/approvals/${req.id}/approve`, { method: "POST" });
+  const apprRes = await fetch(`${baseUrl}/api/approvals/${req.id}/approve`, {
+    method: "POST",
+    headers: { "X-DBShield-Csrf": csrfToken },
+  });
   assert.strictEqual(apprRes.status, 200);
   const apprJson = await apprRes.json();
   assert.strictEqual(apprJson.success, true);
