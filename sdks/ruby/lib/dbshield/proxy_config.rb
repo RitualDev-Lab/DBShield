@@ -17,9 +17,13 @@ module DBShield
     def proxy_url(upstream_url, proxy_host: "127.0.0.1", proxy_port: nil)
       uri = URI.parse(upstream_url.to_s)
       default_port = uri.scheme.to_s.start_with?("mysql") ? DEFAULT_MYSQL_PROXY_PORT : DEFAULT_PG_PROXY_PORT
-      uri.host = proxy_host
-      uri.port = (proxy_port || default_port).to_i
-      uri.to_s
+      resolved_port = (proxy_port || default_port).to_i
+      userinfo = uri.userinfo
+      authority = userinfo && !userinfo.empty? ? "#{userinfo}@#{proxy_host}:#{resolved_port}" : "#{proxy_host}:#{resolved_port}"
+      path_and_query = uri.path.to_s
+      path_and_query += "?#{uri.query}" if uri.query
+      path_and_query += "##{uri.fragment}" if uri.fragment
+      "#{uri.scheme}://#{authority}#{path_and_query}"
     end
 
     # Rewrites a Rails ActiveRecord / database.yml configuration hash to point at the DBShield proxy.
