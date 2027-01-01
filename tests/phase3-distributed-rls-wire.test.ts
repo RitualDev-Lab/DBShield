@@ -295,9 +295,11 @@ describe("Phase 3: DBShield Shared Multi-Replica State, Replay Cache, Dynamic RL
       listenHost: "127.0.0.1",
       upstreamHost: "127.0.0.1",
       upstreamPort,
+      enableMetrics: false,
       virtualSchema,
       wireMasker,
       tenantId: "tenant_99",
+      cloudClient: null,
     });
     await proxy.start();
     const proxyPort = (proxy as unknown as { server: net.Server }).server

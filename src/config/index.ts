@@ -47,6 +47,8 @@ export const ConfigSchema = z.object({
   maxEstimatedRows: z.number().int().positive().default(100000),
   warnEstimatedRows: z.number().int().positive().optional().default(20000),
   blockUnindexedSeqScan: z.boolean().default(false),
+  blockSelectStar: z.boolean().optional(),
+  autoDryRunMutations: z.boolean().optional(),
   statementTimeoutMs: z.number().int().positive().default(5000),
   enableMigrationGate: z.boolean().default(true),
   enforceConcurrentIndexCreation: z.boolean().default(false),
@@ -93,6 +95,10 @@ export const ConfigSchema = z.object({
   dashboardPort: z.number().int().positive().default(3100),
   dashboardHost: z.string().default("127.0.0.1"),
   requireApprovalForMutations: z.boolean().default(false),
+  blockedOperations: z.array(z.string()).optional(),
+  protectedTables: z.array(z.string()).optional(),
+  remoteApprovalTimeoutMs: z.number().int().positive().optional(),
+  remoteApprovalPollIntervalMs: z.number().int().positive().optional(),
 });
 
 export const DEFAULT_CONFIG: DBShieldConfig = {

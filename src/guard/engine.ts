@@ -128,6 +128,8 @@ export class SqlGuardEngine {
 
     const op = stmt.operation;
     const ast = stmt.ast as {
+      columns?: unknown;
+      from?: unknown;
       limit?: unknown;
       where?: unknown;
       expr?: Array<{ action?: string }>;
@@ -140,6 +142,34 @@ export class SqlGuardEngine {
         const limitObj = ast.limit as { value?: Array<{ value?: number | string }> } | undefined;
         const requestedLimit =
           limitObj?.value?.[0]?.value !== undefined ? Number(limitObj.value[0].value) : undefined;
+
+        // Block unbounded `SELECT * FROM <table>` full-table scans when blockUnindexedSeqScan or blockSelectStar is enabled
+        const isSelectStar =
+          ast.columns === "*" ||
+          (Array.isArray(ast.columns) &&
+            ast.columns.some(
+              (c: { expr?: { type?: string; column?: string } }) =>
+                c?.expr?.type === "column_ref" && c?.expr?.column === "*",
+            )) ||
+          /\bSELECT\s+\*\s+FROM\b/i.test(stmt.rawSql);
+        const hasWhere = ast.where !== null && ast.where !== undefined;
+        if (
+          (this.config.blockUnindexedSeqScan || this.config.blockSelectStar) &&
+          targetTables.length > 0 &&
+          isSelectStar &&
+          !hasWhere &&
+          requestedLimit === undefined
+        ) {
+          riskScore = 85;
+          violations.push({
+            code: "UNINDEXED_SCAN_DISALLOWED",
+            message: `Blocked by DBShield: Unindexed SELECT * full-table scan on [${targetTables.join(", ")}] is prohibited.`,
+            severity: "BLOCKED",
+            suggestion:
+              "Select specific columns and add an indexed WHERE clause or LIMIT to avoid spiking database costs.",
+          });
+          break;
+        }
 
         if (requestedLimit !== undefined && requestedLimit > this.config.maxRowsPerRead) {
           warnings.push(
@@ -214,8 +244,14 @@ export class SqlGuardEngine {
             warnings.push(`${op} mutations in STRICT tier require a dry-run pre-flight check.`);
           } else if (this.config.safetyTier === "BALANCED") {
             riskScore = 25;
+            if (this.config.autoDryRunMutations) {
+              requiresDryRun = true;
+            }
           } else {
             riskScore = 15;
+            if (this.config.autoDryRunMutations) {
+              requiresDryRun = true;
+            }
           }
         }
         break;
@@ -234,6 +270,79 @@ export class SqlGuardEngine {
       default: {
         riskScore = 20;
         warnings.push(`Unrecognized or non-standard SQL statement type: ${op}`);
+      }
+    }
+
+    // Evaluate org/protect blockedOperations (including full AI session bans for DELETE/DROP/TRUNCATE/ALTER/READ_ONLY)
+    const blockedOps = new Set((this.config.blockedOperations || []).map((s) => s.toUpperCase()));
+    if (blockedOps.size > 0) {
+      const isNoWhereDelete = op === "DELETE" && evaluateWhereClause(ast.where).isTautology;
+      const isNoWhereUpdate = op === "UPDATE" && evaluateWhereClause(ast.where).isTautology;
+      const isReadOnlyBan =
+        (blockedOps.has("READ_ONLY") || blockedOps.has("WRITE")) && op !== "SELECT";
+
+      let bannedOpLabel: string | null = null;
+      if (isReadOnlyBan) {
+        bannedOpLabel = op.replace(/^DDL_/, "");
+      } else if (
+        op === "DELETE" &&
+        (blockedOps.has("DELETE") || (isNoWhereDelete && blockedOps.has("DELETE_NO_WHERE")))
+      ) {
+        bannedOpLabel = "DELETE";
+      } else if (
+        op === "UPDATE" &&
+        (blockedOps.has("UPDATE") || (isNoWhereUpdate && blockedOps.has("UPDATE_NO_WHERE")))
+      ) {
+        bannedOpLabel = "UPDATE";
+      } else if (op === "INSERT" && blockedOps.has("INSERT")) {
+        bannedOpLabel = "INSERT";
+      } else if (op === "DDL_DROP" && blockedOps.has("DROP")) {
+        bannedOpLabel = "DROP";
+      } else if (op === "DDL_TRUNCATE" && blockedOps.has("TRUNCATE")) {
+        bannedOpLabel = "TRUNCATE";
+      } else if (op === "DDL_ALTER" && blockedOps.has("ALTER")) {
+        bannedOpLabel = "ALTER";
+      } else if (op === "DDL_CREATE" && blockedOps.has("DDL_CREATE")) {
+        bannedOpLabel = "CREATE";
+      }
+
+      if (bannedOpLabel) {
+        riskScore = 95;
+        violations.unshift({
+          code: "ORG_POLICY_BLOCKED_OPERATION",
+          message: isReadOnlyBan
+            ? `Blocked by DBShield: ${bannedOpLabel} is banned in AI read-only mode.`
+            : `Blocked by DBShield: ${bannedOpLabel} is banned for AI sessions.`,
+          severity: "CRITICAL",
+          suggestion:
+            "This operation is hard-banned by DBShield protection policy. Use SELECT or ask a human operator.",
+        });
+      }
+    }
+
+    const protectedSet = new Set(
+      (this.config.protectedTables || []).map((t) => t.toLowerCase().trim()).filter(Boolean),
+    );
+    if (
+      protectedSet.size > 0 &&
+      op !== "SELECT" &&
+      targetTables.some((tbl) => protectedSet.has(tbl.toLowerCase()))
+    ) {
+      const hitTables = targetTables.filter((tbl) => protectedSet.has(tbl.toLowerCase()));
+      riskScore = Math.max(riskScore, 75);
+      if (this.config.safetyTier === "STRICT") {
+        requiresDryRun = true;
+      }
+      warnings.push(
+        `Statement targets organization-protected table(s): [${hitTables.join(", ")}].`,
+      );
+      if (op.startsWith("DDL_")) {
+        violations.push({
+          code: "PROTECTED_TABLE_DDL_BLOCKED",
+          message: `Schema mutation (${op}) on protected table(s) [${hitTables.join(", ")}] is prohibited by org policy.`,
+          severity: "CRITICAL",
+          suggestion: "Submit an org approval request on https://ritualdev.in/cloud.",
+        });
       }
     }
 
@@ -311,6 +420,28 @@ export class SqlGuardEngine {
       upper.includes("DELETE ") ||
       upper.includes("UPDATE ");
 
+    if (this.config.auditOnly) {
+      return {
+        allowed: true,
+        riskLevel: hasDestructiveKeywords ? "CRITICAL" : "CAUTION",
+        riskScore: hasDestructiveKeywords ? 75 : 30,
+        operation: "UNKNOWN",
+        targetTables: [],
+        violations: [
+          {
+            code: "UNPARSABLE_SQL_QUERY",
+            message: `Could not safely parse SQL query: ${parseError}`,
+            severity: "BLOCKED",
+            suggestion: "Check SQL syntax for standard compliance with the active dialect.",
+          },
+        ],
+        warnings: [
+          "[DBShield Break-Glass] Audit-only override permitted unparsable SQL without blocking.",
+        ],
+        requiresDryRun: false,
+      };
+    }
+
     if (this.config.safetyTier === "STRICT" || hasDestructiveKeywords) {
       return {
         allowed: false,
@@ -375,7 +506,10 @@ export class SqlGuardEngine {
     return "SAFE";
   }
 
-  private isAllowedUnderTier(level: RiskLevel, violations: GuardrailViolation[]): boolean {
+  private isAllowedUnderTier(level: RiskLevel, _violations: GuardrailViolation[]): boolean {
+    if (this.config.auditOnly) {
+      return true;
+    }
     if (level === "CRITICAL" || level === "BLOCKED") {
       return false;
     }
@@ -387,4 +521,21 @@ export class SqlGuardEngine {
 
     return true;
   }
+}
+
+/**
+ * Formats a concise, AI-readable block reason from a GuardrailEvaluation.
+ */
+export function formatAiBlockMessage(evaluation: GuardrailEvaluation): string {
+  const preformatted = evaluation.violations.find((v) =>
+    v.message.startsWith("Blocked by DBShield:"),
+  );
+  if (preformatted) {
+    return preformatted.message;
+  }
+  const firstMsg = evaluation.violations[0]?.message;
+  if (firstMsg) {
+    return `Blocked by DBShield: ${firstMsg}`;
+  }
+  return `Blocked by DBShield: ${evaluation.operation} is banned for AI sessions.`;
 }

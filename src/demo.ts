@@ -120,12 +120,15 @@ export async function runDbShieldDemo(
     console.log(`    Slack Buttons Dispatched: [${slackButtonLabels.join("]  [")}]`);
 
     console.log("\n4️⃣  [Auditor-Ready SOC 2 / HIPAA / PCI-DSS v4.0 / GDPR / EU AI Act PDF]");
-    console.log("    npx @ritualdev-lab/dbshield report --compliance soc2 --audit-pdf ./audit.pdf");
+    console.log(
+      "    npx -y @ritualdev-lab/dbshield report --compliance soc2 --audit-pdf ./audit.pdf",
+    );
     console.log(`\nCompleted in ${durationMs}ms`);
     console.log("──────────────────────────────────────────────────────────────────────");
-    console.log("⚡ Protect Cursor or Claude Desktop in 1 command:");
-    console.log("   npx @ritualdev-lab/dbshield install-cursor");
-    console.log("   npx @ritualdev-lab/dbshield install-claude");
+    console.log("🚀 Next Step (audit your repo & initialize guardrails):");
+    console.log("   npx -y @ritualdev-lab/dbshield audit . --markdown");
+    console.log("   npx -y @ritualdev-lab/dbshield init");
+    console.log("   npx -y @ritualdev-lab/dbshield install-cursor  # or install-claude");
     console.log("🏢 Team Rollout / AI Agent Security & SOC 2 Audit Setup ($299-$999/team):");
     console.log("   https://ritualdev.in/dbshield/enterprise  |  security@ritualdev.in");
     console.log("★  Star on GitHub: https://github.com/RitualDev-Lab/DBShield\n");

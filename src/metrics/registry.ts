@@ -185,6 +185,7 @@ export class MetricsRegistry {
   public readonly queryDurationSeconds: Histogram;
   public readonly costSavingsDollarsTotal: Counter;
   public readonly piiRedactedFieldsTotal: Counter;
+  public readonly approvalsPending: Gauge;
 
   constructor() {
     this.up = new Gauge(
@@ -228,6 +229,12 @@ export class MetricsRegistry {
       "dbshield_pii_redacted_fields_total",
       "Total number of sensitive PII columns/literals redacted on the wire",
     );
+
+    this.approvalsPending = new Gauge(
+      "dbshield_approvals_pending",
+      "Current number of pending ChatOps approval requests awaiting human decision",
+    );
+    this.approvalsPending.set(0);
   }
 
   /**
@@ -243,6 +250,7 @@ export class MetricsRegistry {
       this.queryDurationSeconds.serialize(),
       this.costSavingsDollarsTotal.serialize(),
       this.piiRedactedFieldsTotal.serialize(),
+      this.approvalsPending.serialize(),
     ].join("\n\n");
   }
 }

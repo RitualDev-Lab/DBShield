@@ -118,6 +118,8 @@ test("Phase 7 (SEC-08): PostgresWireProxy intercepts destructive Extended Query 
     listenPort: proxyPort,
     upstreamHost: "127.0.0.1",
     upstreamPort,
+    enableMetrics: false,
+    cloudClient: null,
     config: {
       dialect: "postgres",
       safetyTier: "STRICT",

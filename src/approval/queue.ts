@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getGlobalMetrics } from "../metrics/index.js";
 import { type SharedStateStore, createConfiguredStateStore } from "../state/store.js";
 import type { ApprovalRequest, RiskLevel, SqlOperationType } from "../types/index.js";
 
@@ -10,6 +11,7 @@ export class ApprovalQueue {
   private resolvers: Map<string, (decision: "APPROVED" | "REJECTED") => void> = new Map();
   private readonly store: SharedStateStore;
   private readonly retentionSeconds: number;
+  private readonly approvalsPending = getGlobalMetrics().approvalsPending;
 
   constructor(store?: SharedStateStore, retentionSeconds = 86400) {
     this.store = store ?? createConfiguredStateStore();
@@ -53,6 +55,7 @@ export class ApprovalQueue {
     this.requests.set(id, request);
     this.persist(request);
     this.notifyListeners(request);
+    this.refreshPendingGauge();
     return request;
   }
 
@@ -83,6 +86,7 @@ export class ApprovalQueue {
     }
 
     this.notifyListeners(req);
+    this.refreshPendingGauge();
     this.persist(req);
     return true;
   }
@@ -115,6 +119,7 @@ export class ApprovalQueue {
     }
 
     this.notifyListeners(req);
+    this.refreshPendingGauge();
     this.persist(req);
     return true;
   }
@@ -154,6 +159,7 @@ export class ApprovalQueue {
           req.decidedBy = "System Timeout";
           req.reason = `Approval timed out after ${timeoutMs}ms`;
           this.notifyListeners(req);
+          this.refreshPendingGauge();
         }
         resolve("TIMEOUT");
       }, timeoutMs);
@@ -168,6 +174,10 @@ export class ApprovalQueue {
   public subscribe(listener: ApprovalListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  private refreshPendingGauge(): void {
+    this.approvalsPending.set(this.getPending().length);
   }
 
   private notifyListeners(req: ApprovalRequest): void {
@@ -232,5 +242,6 @@ export class ApprovalQueue {
   public clear(): void {
     this.requests.clear();
     this.resolvers.clear();
+    this.refreshPendingGauge();
   }
 }

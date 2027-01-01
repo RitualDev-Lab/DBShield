@@ -26,7 +26,9 @@ export class DashboardServer {
   private readonly complianceReporter: ComplianceReporter;
   private readonly chatOpsNotifier: ChatOpsNotifier;
   private readonly sessionStore = new Map<string, string>();
+  private readonly localCsrfToken = crypto.randomBytes(24).toString("hex");
   private sseClients: Set<http.ServerResponse> = new Set();
+  private boundHost = "127.0.0.1";
   private listenPort = 3100;
 
   constructor(
@@ -66,6 +68,80 @@ export class DashboardServer {
     return this.complianceReporter;
   }
 
+  public getLocalCsrfToken(): string {
+    return this.localCsrfToken;
+  }
+
+  private isLoopbackHostName(host: string): boolean {
+    const clean = host
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "");
+    return clean === "127.0.0.1" || clean === "localhost" || clean === "::1";
+  }
+
+  private extractHostHeaderName(hostHeader: string | undefined): string {
+    if (!hostHeader) return "";
+    const trimmed = hostHeader.trim().toLowerCase();
+    if (trimmed.startsWith("[")) {
+      const endBracket = trimmed.indexOf("]");
+      return endBracket === -1 ? trimmed : trimmed.slice(0, endBracket + 1);
+    }
+    const colonIdx = trimmed.indexOf(":");
+    return colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx);
+  }
+
+  private isAllowedOrigin(origin: string): boolean {
+    const clean = origin.trim().toLowerCase();
+    if (!clean || clean === "null") return false;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      const expectedPort = String(this.getPort());
+      const reqPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+      if (reqPort !== expectedPort) return false;
+      return this.isLoopbackHostName(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  private verifyCsrfTokenHeaderOrCookie(req: http.IncomingMessage, allowCookie = false): boolean {
+    const headerVal = req.headers["x-dbshield-csrf"];
+    const headerToken =
+      typeof headerVal === "string"
+        ? headerVal.trim()
+        : Array.isArray(headerVal)
+          ? (headerVal[0] || "").trim()
+          : "";
+    if (headerToken && this.constantTimeEquals(headerToken, this.localCsrfToken)) {
+      return true;
+    }
+    if (allowCookie && req.headers.cookie) {
+      const parts = req.headers.cookie.split(";").map((p) => p.trim());
+      for (const p of parts) {
+        if (p.startsWith("dbshield_csrf=")) {
+          const cookieTok = p.slice("dbshield_csrf=".length).trim();
+          if (cookieTok && this.constantTimeEquals(cookieTok, this.localCsrfToken)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private constantTimeEquals(a: string, b: string): boolean {
+    const bufA = Buffer.from(a, "utf8");
+    const bufB = Buffer.from(b, "utf8");
+    const maxLen = Math.max(bufA.length, bufB.length, 1);
+    const paddedA = Buffer.alloc(maxLen);
+    const paddedB = Buffer.alloc(maxLen);
+    bufA.copy(paddedA);
+    bufB.copy(paddedB);
+    return crypto.timingSafeEqual(paddedA, paddedB) && bufA.length === bufB.length;
+  }
+
   public getPort(): number {
     if (this.server) {
       const addr = this.server.address() as AddressInfo;
@@ -76,6 +152,7 @@ export class DashboardServer {
 
   public async start(port?: number, host = "127.0.0.1"): Promise<void> {
     const targetPort = port ?? this.listenPort;
+    this.boundHost = host;
 
     return new Promise((resolve, reject) => {
       this.server = http.createServer((req, res) => {
@@ -191,15 +268,68 @@ export class DashboardServer {
     const pathname = url.pathname;
     const method = req.method || "GET";
 
-    // Set CORS headers
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    const isWebhookRoute =
+      pathname === "/api/webhooks/slack/actions" ||
+      pathname === "/slack/actions" ||
+      pathname === "/api/webhooks/teams/actions" ||
+      pathname === "/teams/actions";
 
-    if (method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
+    if (!isWebhookRoute) {
+      // DNS rebinding guard when bound on loopback interface
+      if (this.isLoopbackHostName(this.boundHost) && req.headers.host) {
+        const reqHostName = this.extractHostHeaderName(req.headers.host);
+        if (!this.isLoopbackHostName(reqHostName)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: "Forbidden: invalid Host header for loopback dashboard server.",
+            }),
+          );
+          return;
+        }
+      }
+
+      const secFetchSite =
+        typeof req.headers["sec-fetch-site"] === "string"
+          ? req.headers["sec-fetch-site"].toLowerCase()
+          : undefined;
+      if (secFetchSite === "cross-site") {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "Forbidden: cross-site browser requests are blocked.",
+          }),
+        );
+        return;
+      }
+
+      const origin = req.headers.origin;
+      if (origin !== undefined) {
+        if (!this.isAllowedOrigin(origin)) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: `Forbidden: origin '${origin}' is not authorized.`,
+            }),
+          );
+          return;
+        }
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "Content-Type, Authorization, X-DBShield-Csrf",
+        );
+      } else {
+        res.setHeader("Vary", "Origin");
+      }
+
+      if (method === "OPTIONS") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
     }
 
     // Health check
@@ -487,6 +617,41 @@ export class DashboardServer {
       return;
     }
 
+    // Fail-closed local CSRF check: prevents websites open in the developer's browser from
+    // reading pending database changes or approving/rejecting mutations in local (non-SSO) mode
+    // or cookie-backed SSO browser sessions. Bearer Authorization requests are unaffected.
+    const hasBearerHeader =
+      typeof req.headers.authorization === "string" &&
+      req.headers.authorization.toLowerCase().startsWith("bearer ");
+
+    if (
+      (pathname.startsWith("/api/approvals") || pathname === "/api/audit") &&
+      !hasBearerHeader &&
+      !this.verifyCsrfTokenHeaderOrCookie(req, false)
+    ) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: "Forbidden: missing or invalid X-DBShield-Csrf token.",
+        }),
+      );
+      return;
+    }
+
+    if (
+      pathname === "/api/stream" &&
+      !hasBearerHeader &&
+      !this.verifyCsrfTokenHeaderOrCookie(req, true)
+    ) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: "Forbidden: missing or invalid dashboard CSRF credential.",
+        }),
+      );
+      return;
+    }
+
     // SSE Stream
     if (pathname === "/api/stream") {
       res.writeHead(200, {
@@ -560,7 +725,10 @@ export class DashboardServer {
         return;
       }
 
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Set-Cookie": `dbshield_csrf=${this.localCsrfToken}; Path=/; HttpOnly; SameSite=Strict`,
+      });
       res.end(this.renderDashboardHtml(auth.user));
       return;
     }
@@ -956,13 +1124,16 @@ export class DashboardServer {
   </div>
 
   <script>
+    const DBSHIELD_CSRF_TOKEN = ${JSON.stringify(this.localCsrfToken)};
     let approvals = [];
     let piiCount = 0;
     let blockedCount = 0;
 
     async function fetchApprovals() {
       try {
-        const res = await fetch('/api/approvals');
+        const res = await fetch('/api/approvals', {
+          headers: { 'X-DBShield-Csrf': DBSHIELD_CSRF_TOKEN }
+        });
         const data = await res.json();
         approvals = data.approvals || [];
         renderApprovals();
@@ -975,7 +1146,10 @@ export class DashboardServer {
       try {
         const btn = document.getElementById('btn-appr-' + id);
         if (btn) btn.disabled = true;
-        await fetch('/api/approvals/' + id + '/approve', { method: 'POST' });
+        await fetch('/api/approvals/' + id + '/approve', {
+          method: 'POST',
+          headers: { 'X-DBShield-Csrf': DBSHIELD_CSRF_TOKEN }
+        });
         await fetchApprovals();
       } catch (err) {
         alert('Approval failed: ' + err.message);
@@ -986,7 +1160,10 @@ export class DashboardServer {
       try {
         const btn = document.getElementById('btn-rej-' + id);
         if (btn) btn.disabled = true;
-        await fetch('/api/approvals/' + id + '/reject', { method: 'POST' });
+        await fetch('/api/approvals/' + id + '/reject', {
+          method: 'POST',
+          headers: { 'X-DBShield-Csrf': DBSHIELD_CSRF_TOKEN }
+        });
         await fetchApprovals();
       } catch (err) {
         alert('Rejection failed: ' + err.message);

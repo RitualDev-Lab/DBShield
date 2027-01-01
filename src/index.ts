@@ -1,3 +1,4 @@
+export * from "./sdk.js";
 export * from "./types/index.js";
 export * from "./config/index.js";
 export * from "./adapters/index.js";
@@ -18,3 +19,7 @@ export * from "./dashboard/index.js";
 export * from "./auth/index.js";
 export * from "./compliance/index.js";
 export * from "./enterprise-license.js";
+export * from "./remote-control-plane.js";
+export * from "./protect.js";
+export * from "./run.js";
+export * from "./savings-stats.js";

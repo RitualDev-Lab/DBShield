@@ -13,14 +13,17 @@ Local wire-protocol SQL firewall, dry-run blast-radius sandbox, and non-blocking
 ### Try it in 10 seconds
 
 ```bash
-# Run the 45-second disaster prevented demo (blocks DROP TABLE, full scan + PII, emits Slack Approve/Reject card)
-npx @ritualdev-lab/dbshield demo
+# Zero-install CLI (npx -y)
+npx -y @ritualdev-lab/dbshield demo
+npx -y @ritualdev-lab/dbshield audit . --markdown
+npx -y @ritualdev-lab/dbshield proxy --port 5433 --tier STRICT
 
-# Start the local wire-protocol firewall proxy (points at your local Postgres on :5432)
-npx @ritualdev-lab/dbshield proxy --port 5433 --tier STRICT
+# Global CLI install (npm install -g)
+npm install -g @ritualdev-lab/dbshield
+dbshield init
 
 # Or expose DBShield as an MCP server for Claude Desktop / Cursor
-npx @ritualdev-lab/dbshield mcp
+npx -y @ritualdev-lab/dbshield mcp
 ```
 
 ```text
@@ -35,6 +38,22 @@ npx @ritualdev-lab/dbshield mcp
 </p>
 
 > Example demo output from `npx @ritualdev-lab/dbshield demo` (see [`assets/demo.tape`](assets/demo.tape)): `DROP TABLE` blocked, unindexed full scan flagged, PII email redacted, and Slack `[Approve Mutation]` / `[Reject Mutation]` card rendered. Run local overhead benchmarks with `npm run benchmark` (`python benchmarks/proxy_overhead_benchmark.py`).
+
+### Hard DB Bans, Zero-Config `run` & Blocked ROI (`stats`)
+
+Enforce real database operation bans (`DELETE`, `DROP`, `TRUNCATE`, `ALTER`), auto-wrap any app with dry-run rollback protection, and prove saved rows & prevented outages:
+
+```bash
+# 1. Ban DELETE/DROP/TRUNCATE/ALTER for AI sessions + wire MCP/IDE configs
+npx -y @ritualdev-lab/dbshield protect --no-delete --no-drop
+npx -y @ritualdev-lab/dbshield create-ai-role --dialect postgres --no-delete
+
+# 2. Auto-wrap your app with ephemeral proxy, dry-run rollback, row cap & PII wire masking
+npx -y @ritualdev-lab/dbshield run -- node app.js
+
+# 3. View Blocked & Saved ROI (rows saved, SQL banned, runaway queries killed, PII masked)
+npx -y @ritualdev-lab/dbshield stats [--sync]
+```
 
 ### Benchmarks & Guardrail Behavior (Before vs After)
 

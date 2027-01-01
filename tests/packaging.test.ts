@@ -11,6 +11,7 @@ test("Packaging - CLI Subcommands (init, status, help) and Tarball Verification"
   // 1. Test 'init' in fresh directory
   const initOutput = execSync(`"${process.execPath}" "${path.resolve("dist/cli.js")}" init`, {
     cwd: tempDir,
+    env: { ...process.env, DBSHIELD_AIR_GAPPED: "1" },
     encoding: "utf8",
   });
   assert.ok(initOutput.includes("Created dbshield.config.json"));
@@ -24,6 +25,7 @@ test("Packaging - CLI Subcommands (init, status, help) and Tarball Verification"
   // 2. Test 'status' in that directory
   const statusOutput = execSync(`"${process.execPath}" "${path.resolve("dist/cli.js")}" status`, {
     cwd: tempDir,
+    env: { ...process.env, DBSHIELD_AIR_GAPPED: "1" },
     encoding: "utf8",
   });
   assert.ok(statusOutput.includes("DBShield Security Gateway Status"));

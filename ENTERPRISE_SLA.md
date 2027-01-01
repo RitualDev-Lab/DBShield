@@ -3,10 +3,9 @@
 > **Document Version**: 1.0.0  
 > **Effective Date**: November 2026  
 > **Vendor Entity**: RitualDev Lab (`ritualdev.in`)  
-> **Applies to**: DBShield Enterprise, Database Guardrail Proxy & MCP Sandboxing Suite  
+> **Applies to**: DBShield Team ($19–$49/seat/mo) & Enterprise (Annual Contract MSA)  
 > **Official Intake**: `support@ritualdev.in` | `security@ritualdev.in` | `developer@ritualdev.in`  
 > **Enterprise Trust Portal**: [https://ritualdev.in/trust](https://ritualdev.in/trust)  
-> **Status**: Active & Operationally Guaranteed  
 
 ---
 
@@ -22,18 +21,18 @@ DBShield provides deterministic, zero-overhead database guardrails, PostgreSQL/M
 
 All inquiries submitted to `support@ritualdev.in` or `security@ritualdev.in` are automatically triaged by severity classification based on the operational impact to customer database integrity:
 
-| Severity Level | Definition & Operational Impact | Initial Response Guarantee | Target Resolution / Mitigation | Coverage Window |
+| Severity Level | Tier & Operational Impact | Initial Response Guarantee | Target Resolution / Mitigation | Coverage Window |
 | :--- | :--- | :---: | :---: | :---: |
-| **P1 — Critical Outage / Data Protection Failure** | Complete database wire proxy outage; critical mutation firewall bypass; unauthorized production table lock or drop; zero-day SQL injection vulnerability. | **< 1 Hour** | **< 4 Hours** | **24/7/365** |
-| **P2 — High Severity / Partial Degradation** | Core guardrail impairment; wire proxy throughput degradation exceeding 5ms P99 latency; false-positive mutation blockages impacting developer workflows; SSO/OIDC authentication disruption. | **< 4 Hours** | **< 1 Business Day** | **24/7/365** |
-| **P3 — General Support & Architecture Advisory** | General questions; configuration tuning; new SQL AST rule definitions; query execution plan advice; virtual schema masking advisory. | **< 1 Business Day** | Next Sprint / Scheduled Release | Standard Business Hours (Mon–Fri, 9am–6pm IST/UTC) |
+| **P1 — Critical Outage / Data Protection Failure** | **Enterprise Annual Contract**: Complete database wire proxy outage; critical mutation firewall bypass; zero-day SQL injection vulnerability. Includes Slack Connect escalation & private patch SLA. | **< 1 Hour** | **< 4 Hours** | **24/7/365** |
+| **P2 — High Severity / Partial Degradation** | **Team ($19–$49/seat/mo) & Enterprise**: Core guardrail impairment; false-positive mutation blockages (mitigable immediately via `/cloud` Break-Glass Audit-Only Mode). | **< 4 Hours** | **< 1 Business Day** | **Mon–Fri, Business Hours** |
+| **P3 — General Support & Architecture Advisory** | **Team & Enterprise**: Configuration tuning, SQL AST rules, virtual schema advisory. *(Free tier uses community GitHub Issues with best-effort triage.)* | **< 1 Business Day** | Next Sprint / Scheduled Release | **Mon–Fri, Business Hours** |
 
 ---
 
 ## 3. Availability & Uptime Commitments
 
-### 3.1 Availability Metric (99.95%)
-For customers utilizing managed or containerized DBShield wire proxy sidecars deployed per RitualDev High-Availability (HA) reference architecture, RitualDev Lab commits to an operational uptime of **99.95%** per calendar month.
+### 3.1 Contracted Availability Target (99.95% Enterprise HA)
+For Enterprise annual customers utilizing HA DBShield wire proxy sidecars per executed MSA reference architecture, RitualDev Lab commits to an operational uptime target of **99.95%** per calendar month, plus **1-click Break-Glass Audit-Only Mode (1h/4h/24h)** on `ritualdev.in/cloud` so teams are never frozen by false positives.
 
 ### 3.2 Service Credits
 If monthly proxy availability falls below the guaranteed threshold:

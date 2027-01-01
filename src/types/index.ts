@@ -328,6 +328,8 @@ export interface DBShieldConfig {
   warnEstimatedCost?: number; // Soft warning cost threshold (default 10000)
   maxEstimatedRows: number; // Maximum planner estimated rows scanned (default 100000 in BALANCED, 20000 in STRICT)
   warnEstimatedRows?: number; // Soft warning row scan threshold (default 20000)
+  autoDryRunMutations?: boolean;
+  blockSelectStar?: boolean;
   blockUnindexedSeqScan: boolean; // Disallows full table sequential scan (default true in STRICT, false in BALANCED)
   statementTimeoutMs: number; // Statement execution timeout in milliseconds (default 5000ms)
   enableMigrationGate: boolean; // Phase 3: Migration safety and schema drift gate (default true)
@@ -358,6 +360,12 @@ export interface DBShieldConfig {
   dashboardPort?: number; // Port for live query approval web dashboard (default 3100)
   dashboardHost?: string; // Host for dashboard (default "127.0.0.1")
   requireApprovalForMutations?: boolean; // Block sensitive mutations until approved via dashboard
+  blockedOperations?: string[]; // Org-enforced blocked SQL ops (e.g. ['DROP', 'TRUNCATE', 'ALTER', 'DELETE_NO_WHERE', 'UPDATE_NO_WHERE'])
+  protectedTables?: string[]; // Org-enforced protected table names requiring strict/approval guardrails
+  remoteApprovalTimeoutMs?: number; // Max wait time when polling remote /api/v1/dbshield/approvals
+  remoteApprovalPollIntervalMs?: number; // Poll interval when awaiting remote approval decision
+  auditOnly?: boolean; // Emergency Break-Glass log-and-alert mode (do not block)
+  breakGlassActive?: boolean;
   airGapped?: boolean; // 100% offline mode: zero outbound network phone-homes, strictly local telemetry & models
   sso?: SsoConfig; // SSO/OIDC/SAML authentication configuration
   chatOps?: ChatOpsConfig; // Slack & Microsoft Teams interactive mutation approval integration

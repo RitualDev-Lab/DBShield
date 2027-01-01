@@ -4,7 +4,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/server/index.js";
 
-test("E2E MCP Protocol - Full Tool Suite & Protocol Interception Flow", async () => {
+test("E2E MCP Protocol - Full Tool Suite & Protocol Interception Flow", async (t) => {
+  const prevAirGapped = process.env.DBSHIELD_AIR_GAPPED;
+  process.env.DBSHIELD_AIR_GAPPED = "1";
+  t.after(() => {
+    if (prevAirGapped === undefined) Reflect.deleteProperty(process.env, "DBSHIELD_AIR_GAPPED");
+    else process.env.DBSHIELD_AIR_GAPPED = prevAirGapped;
+  });
+
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
   // Initialize DBShield with in-memory SQLite and BALANCED tier

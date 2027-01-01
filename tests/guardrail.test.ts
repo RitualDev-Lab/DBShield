@@ -148,6 +148,7 @@ test("MCP Server db_query - Rejects Unconstrained Mutation Through Protocol", as
   const instance = await createMcpServer({
     storagePath: ":memory:",
     safetyTier: "BALANCED",
+    airGapped: true,
   });
 
   await instance.adapter.query("CREATE TABLE items (id INTEGER, name TEXT);");
