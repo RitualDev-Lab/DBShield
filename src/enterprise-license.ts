@@ -30,8 +30,8 @@ import { join } from "node:path";
 // service secret store. Same key as AgentShield (split literal).
 const LICENSE_PUBLIC_KEY_DER_B64 = [
   "MCowBQYDK2VwAyEA",
-  "4mOzzlq2dv/BrqFKb7",
-  "gNQmUK6nuUUKYGKdhiX+x87RY=",
+  "1ercpqI1GT5H0Clf8J",
+  "X+yPpwEzi1kqlYvFxbcO4JTAo=",
 ].join("");
 
 export type LicensePlan = "team" | "enterprise";
